@@ -28,6 +28,25 @@ ingress:
 The security headers, which nginx added, are now the Ingress controller's to do, see
 [Kubernetes requirements](requirements/kubernetes.md). The chart's `examples/ingress-alb.yaml`, for the AWS Load
 Balancer Controller, and `examples/ingress-nginx.yaml`, for F5's NGINX Ingress Controller 5.5 or later, set them up.
+
+In 1.65 the chart's nginx set `Strict-Transport-Security: max-age=31536000` on every response, and
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` and `X-XSS-Protection: 1; mode=block` on `2xx` and
+`3xx` responses. nginx drops the server's headers in a location with an `add_header` of its own, such as
+`Cache-Control`. So they reached only `ui`, the redirects to `/ui`, the SCIM path
+`/frontend/rs/genestack/scim-integration/default-released/scim`, `mailpit`, the helper page of `swagger` at `/swagger`
+and `/swagger/helper`, and the `/user-docs` redirect. They did not reach the rest of `applications`, `mcp`, the other
+pages of `swagger` or the pages of `user-docs`.
+
+With the chart's examples, the Ingress controller sets `Strict-Transport-Security`, `X-Content-Type-Options` and
+`X-Frame-Options`, with the same values, on every response. A page of `applications`, `user-docs` or `mcp` in a frame
+of another origin no longer loads. No one sends `X-XSS-Protection` any more.
+
+The ALB of `examples/ingress-alb.yaml` replaces a header the service sends itself with its configured value. So
+`X-Frame-Options: DENY` from `swagger` and from `/consent`, the OAuth consent page of `mcp`, becomes `SAMEORIGIN`.
+`swagger` also sends `Content-Security-Policy: frame-ancestors 'none'`, so no page frames `swagger`. F5's NGINX
+Ingress Controller adds its `X-Frame-Options` beside the service's, and a browser refuses to frame a page with two
+values.
+
 The nginx example streams uploads with a snippet, so the controller must run with `-enable-snippets`. That flag lets
 any Ingress on the controller, from any namespace, add raw nginx configuration. To stream uploads without it, remove
 `nginx.org/location-snippets` from the example and set `location-snippets: proxy_request_buffering off;` in the
