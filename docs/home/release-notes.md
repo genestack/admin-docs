@@ -26,8 +26,14 @@ ingress:
 ```
 
 The security headers, which nginx added, are now the Ingress controller's to do, see
-[Kubernetes requirements](requirements/kubernetes.md). The chart's `examples/ingress-alb.yaml`, for the AWS Load
-Balancer Controller, and `examples/ingress-nginx.yaml`, for F5's NGINX Ingress Controller 5.5 or later, set them up.
+[Kubernetes requirements](requirements/kubernetes.md). The chart's default `ingress.annotations` set them up for the AWS
+Load Balancer Controller and for F5's NGINX Ingress Controller 5.5 or later. Each controller ignores the other's
+annotation. Another controller needs annotations of its own. Your values merge into the defaults: set one to `null` to
+drop it. On an ALB the headers are attributes of the HTTPS 443 listener only. Every Ingress with the same
+`alb.ingress.kubernetes.io/group.name` shares that listener, so the headers apply to the group's other Ingresses too.
+An Ingress in the group that sets another value for one of these attributes makes the AWS Load Balancer Controller
+fail the whole group. To drop the ALB's default, set `alb.ingress.kubernetes.io/listener-attributes.HTTPS-443: null`
+in `ingress.annotations`.
 
 In 1.65 the chart's nginx set `Strict-Transport-Security: max-age=31536000` on every response, and
 `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` and `X-XSS-Protection: 1; mode=block` on `2xx` and
@@ -37,11 +43,11 @@ In 1.65 the chart's nginx set `Strict-Transport-Security: max-age=31536000` on e
 and `/swagger/helper`, and the `/user-docs` redirect. They did not reach the rest of `applications`, `mcp`, the other
 pages of `swagger` or the pages of `user-docs`.
 
-With the chart's examples, the Ingress controller sets `Strict-Transport-Security`, `X-Content-Type-Options` and
+With the chart's defaults, the Ingress controller sets `Strict-Transport-Security`, `X-Content-Type-Options` and
 `X-Frame-Options`, with the same values, on every response. A page of `applications`, `user-docs` or `mcp` in a frame
 of another origin no longer loads. No one sends `X-XSS-Protection` any more.
 
-The ALB of `examples/ingress-alb.yaml` replaces a header the service sends itself with its configured value. So
+With the chart's defaults, the ALB replaces a header the service sends itself with its configured value. So
 `X-Frame-Options: DENY` from `swagger` and from `/consent`, the OAuth consent page of `mcp`, becomes `SAMEORIGIN`.
 `swagger` also sends `Content-Security-Policy: frame-ancestors 'none'`, so no page frames `swagger`. F5's NGINX
 Ingress Controller adds its `X-Frame-Options` beside the service's, and a browser refuses to frame a page with two
@@ -52,9 +58,9 @@ any Ingress on the controller, from any namespace, add raw nginx configuration. 
 `nginx.org/location-snippets` from the example and set `location-snippets: proxy_request_buffering off;` in the
 controller's ConfigMap: the controller then streams uploads for every Ingress it serves. The example does not support
 the community ingress-nginx controller, which reached its end of life in March 2026. If your controller in front of
-1.65 was ingress-nginx, it ignores the example's `nginx.org/*` annotations and gives ODM its defaults, a 1 MB limit on
-request bodies, 60 s timeouts and no security headers: set their equivalents on that controller, or move to F5's
-NGINX Ingress Controller.
+1.65 was ingress-nginx, it ignores the example's `nginx.org/*` annotations and the chart's default
+`nginx.org/add-header`. It gives ODM its defaults, a 1 MB limit on request bodies, 60 s timeouts and no security
+headers: set their equivalents on that controller, or move to F5's NGINX Ingress Controller.
 
 The `301` redirects to `/ui`, from `/` and from the pages of the UI before `/ui`, now come from `applications`: the
 Ingress sends these paths to it.

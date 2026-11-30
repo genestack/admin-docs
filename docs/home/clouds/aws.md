@@ -136,7 +136,7 @@
 
         - It will be created automatically during ODM deployment by ALB Controller.
 
-        - Start the values from `odm/examples/ingress-alb.yaml` in the Helm chart. Its `ingress.annotations` set up the security headers above.
+        - Start the values from `odm/examples/ingress-alb.yaml` in the Helm chart. The chart's default `ingress.annotations` set up the security headers above.
 
         - The controller creates a target group for each Service. Each target group takes its health check path from the `alb.ingress.kubernetes.io/healthcheck-path` annotation of its Service. The chart sets no annotations on the Services. The example sets this one, with the health check path in the table, in `<component>.service.annotations` of `applications`, `ui`, `swagger`, `userDocs`, `mailpit` and `mcp`. Without it the target group checks `/` on the traffic port.
 
