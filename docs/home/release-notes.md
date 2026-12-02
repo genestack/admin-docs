@@ -90,11 +90,11 @@ Values of your own that call `<release>-nginx:8080`, in `envVars` for example, m
 
 On AWS:
 
-- With an ALB the AWS Load Balancer Controller creates, each Service becomes a target group of its own. The chart
-  sets no annotations on the Services. Set `alb.ingress.kubernetes.io/healthcheck-path` in
-  `<component>.service.annotations` of `applications`, `ui`, `swagger`, `userDocs`, `mailpit` and `mcp`, as the
-  chart's `examples/ingress-alb.yaml` does. Without it the target group checks `/` on the traffic port. For
-  `applications` the example sets `/frontend/endpoint/isAlive`, on the traffic port, 8080. The old example set the
+- With an ALB the AWS Load Balancer Controller creates, each Service becomes a target group of its own. The chart's
+  default `<component>.service.annotations` set `alb.ingress.kubernetes.io/healthcheck-path` of `applications`,
+  `ui`, `swagger`, `userDocs`, `mailpit` and `mcp` to `/frontend/endpoint/isAlive`, `/ui/`, `/swagger/helper/`,
+  `/user-docs/`, `/mail/readyz` and `/health`, on the traffic port. Other controllers ignore them. Your values merge
+  into the defaults: set one to `null` to drop it, and its target group checks `/`. The old example set the
   path in `nginx.ingress.annotations`: leave it out of `ingress.annotations`, where it applies to every Service that
   sets none. An Ingress without `alb.ingress.kubernetes.io/group.name` has an ALB of its own, so the controller
   replaces the ALB of `<release>-nginx` with a new one, under a new DNS name: update the DNS record, unless External

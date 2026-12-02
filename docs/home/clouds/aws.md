@@ -108,7 +108,7 @@
 
             - Health check protocol is `HTTP`
 
-            - Health check path is the Service's one in the table.
+            - Health check path is the Service's one in the table. The chart's Service annotations do not configure a target group you create.
 
         2. [Add rules](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/listener-update-rules.html) to the HTTPS listener of the ALB. Every rule has the HTTP Host Header `ODM_FQDN`. `ODM_FQDN` - ODM url without `https://` or `http://`. For example: `odm.genestack.com`.
 
@@ -138,7 +138,7 @@
 
         - Start the values from `odm/examples/ingress-alb.yaml` in the Helm chart. The chart's default `ingress.annotations` set up the security headers above.
 
-        - The controller creates a target group for each Service. Each target group takes its health check path from the `alb.ingress.kubernetes.io/healthcheck-path` annotation of its Service. The chart sets no annotations on the Services. The example sets this one, with the health check path in the table, in `<component>.service.annotations` of `applications`, `ui`, `swagger`, `userDocs`, `mailpit` and `mcp`. Without it the target group checks `/` on the traffic port.
+        - The controller creates a target group for each Service. Each target group takes its health check path from the `alb.ingress.kubernetes.io/healthcheck-path` annotation of its Service. The chart's default `<component>.service.annotations` of `applications`, `ui`, `swagger`, `userDocs`, `mailpit` and `mcp` set it to the health check path in the table. Your values merge into the defaults: set it to `null` to drop it. Without it the target group checks `/` on the traffic port.
 
 3. [Optional] Deploy [External DNS](https://github.com/kubernetes-sigs/external-dns/blob/master/docs/tutorials/aws.md).
 
