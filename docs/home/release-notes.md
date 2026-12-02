@@ -53,17 +53,15 @@ With the chart's defaults, the ALB replaces a header the service sends itself wi
 Ingress Controller adds its `X-Frame-Options` beside the service's, and a browser refuses to frame a page with two
 values.
 
-The nginx example has two snippets. `nginx.org/location-snippets` streams uploads. `nginx.org/server-snippets` answers
-`404` to the metrics nginx hid, see [Health and metrics](#health-and-metrics). So the controller must run with
+The nginx example streams uploads with the snippet `nginx.org/location-snippets`. So the controller must run with
 `-enable-snippets`. That flag lets any Ingress on the controller, from any namespace, add raw nginx configuration.
-Without it, remove both snippets from the example. To stream uploads then, set
+Without it, remove the snippet from the example. To stream uploads then, set
 `location-snippets: proxy_request_buffering off;` in the controller's ConfigMap: the controller then streams uploads
-for every Ingress it serves. Without `nginx.org/server-snippets`, the Ingress routes the metrics to `applications`. The
+for every Ingress it serves. The
 example does not support the community ingress-nginx controller, which reached its end of life in March 2026. If your
 controller in front of 1.65 was ingress-nginx, it ignores the example's `nginx.org/*` annotations and the chart's
 default `nginx.org/add-header`. It gives ODM its defaults, a 1 MB limit on request bodies, 60 s timeouts and no security
-headers: set their equivalents on that controller, or move to F5's NGINX Ingress Controller. With the example's
-`blockedPaths: []`, it also routes the metrics to `applications`.
+headers: set their equivalents on that controller, or move to F5's NGINX Ingress Controller.
 
 nginx answered `/` and the pages of the UI before `/ui` with a `301` redirect to their `/ui` pages, with the query
 string kept. Nothing redirects them until ODM-13998 (redirects and compression in `applications`): they answer `404`.
@@ -83,8 +81,8 @@ nginx compressed its responses with gzip. `ui` and `user-docs` now compress thei
 responses of `applications`, the REST API among them, until ODM-13998.
 
 `nginx.ingressScim` is gone: a separate host for SCIM is now an Ingress in `extraObjects`, see
-[SCIM with Azure AD](single-sign-on/scim/azure.md). `nginx.developmentSettings` is gone. To serve the metrics through
-the Ingress, as it did, set `ingress.blockedPaths: []`, see [Health and metrics](#health-and-metrics).
+[SCIM with Azure AD](single-sign-on/scim/azure.md). `nginx.developmentSettings` is gone. The Ingress routes the
+metrics it let through, see [Health and metrics](#health-and-metrics).
 The `Access-Control-Allow-Origin: *` header that `nginx.developmentSettings` also added is not needed: `applications`
 answers CORS itself. It returns each `Origin` that matches `genestack.connections.cORSPatterns`, which is `".*"`, every
 origin, by default.
@@ -115,16 +113,10 @@ The actuators of `applications` and `core`, their health checks and Prometheus m
 inputs call them as before.
 
 The Ingress routes the actuator of `applications` through `/frontend`, its health included, as nginx did. It does not
-route `core`. It answers `404` to the paths in `ingress.blockedPaths`, as nginx did: the metrics of `applications`,
-`/frontend/endpoint/actuator/prometheus`, and those of `core` through `applications`, `/frontend/endpoint/proxy`. The
-AWS Load Balancer Controller answers them through the fixed-response action
-`alb.ingress.kubernetes.io/actions.blocked`, which the chart adds. The nginx example sets `blockedPaths: []` and
-answers them with `nginx.org/server-snippets`. Another controller looks for a Service named `blocked`, which does not
-exist: block these paths in its own way.
-
-`nginx.developmentSettings` served these metrics through the Ingress. To serve them now, set
-`ingress.blockedPaths: []`, and remove `nginx.org/server-snippets` from the nginx example. Anyone who reaches the
-Ingress then reads them.
+route `core`. It also routes two paths nginx answered with `404`: the metrics of `applications`,
+`/frontend/endpoint/actuator/prometheus`, and those of `core` through `applications`, `/frontend/endpoint/proxy`.
+Anyone who reaches the Ingress reads them. ODM-13998, which lands first, moves the actuator off `/frontend` and
+removes the proxy.
 
 With `networkPolicy.enabled`, the NetworkPolicy `<release>-ingress-routes` opens port 8080 of `applications`, its
 actuator included, to any address: it has no `from`. With an ALB of target type `ip`, any host in the VPC that reaches
