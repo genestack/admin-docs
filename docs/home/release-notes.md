@@ -9,11 +9,11 @@
 
 The Helm chart no longer deploys nginx in front of ODM. Its Ingress, named after the release, routes each path
 straight to the Service that serves it: `/ui`, `/swagger`, `/user-docs`, `/mail` and `/mcp` to their Services, and
-`/`, `/frontend` and `/api` to `applications`. The upgrade replaces the Ingress `<release>-nginx` with it.
+`/frontend` and `/api` to `applications`. The upgrade replaces the Ingress `<release>-nginx` with it.
 
 `/frontend` holds the REST API of the UI and the pages of the UI before `/ui`. `/api` holds the public API, SCIM at
-`/api/v1/scim` among it. `/` is an exact path, which `applications` redirects to `/ui`. nginx sent every path it did
-not route elsewhere to `applications`. The Ingress routes no other path: the Ingress controller answers `404` to it.
+`/api/v1/scim` among it. nginx sent every path it did not route elsewhere to `applications`. The Ingress routes no
+other path, `/` among them: the Ingress controller answers `404` to it.
 
 Move your `nginx.ingress` values to `ingress`. Its `hosts` is a list of host names, without paths:
 
@@ -53,33 +53,38 @@ With the chart's defaults, the ALB replaces a header the service sends itself wi
 Ingress Controller adds its `X-Frame-Options` beside the service's, and a browser refuses to frame a page with two
 values.
 
-The nginx example streams uploads with a snippet, so the controller must run with `-enable-snippets`. That flag lets
-any Ingress on the controller, from any namespace, add raw nginx configuration. To stream uploads without it, remove
-`nginx.org/location-snippets` from the example and set `location-snippets: proxy_request_buffering off;` in the
-controller's ConfigMap: the controller then streams uploads for every Ingress it serves. The example does not support
-the community ingress-nginx controller, which reached its end of life in March 2026. If your controller in front of
-1.65 was ingress-nginx, it ignores the example's `nginx.org/*` annotations and the chart's default
-`nginx.org/add-header`. It gives ODM its defaults, a 1 MB limit on request bodies, 60 s timeouts and no security
-headers: set their equivalents on that controller, or move to F5's NGINX Ingress Controller.
+The nginx example has two snippets. `nginx.org/location-snippets` streams uploads. `nginx.org/server-snippets` answers
+`404` to the metrics nginx hid, see [Health and metrics](#health-and-metrics). So the controller must run with
+`-enable-snippets`. That flag lets any Ingress on the controller, from any namespace, add raw nginx configuration.
+Without it, remove both snippets from the example. To stream uploads then, set
+`location-snippets: proxy_request_buffering off;` in the controller's ConfigMap: the controller then streams uploads
+for every Ingress it serves. Without `nginx.org/server-snippets`, the Ingress routes the metrics to `applications`. The
+example does not support the community ingress-nginx controller, which reached its end of life in March 2026. If your
+controller in front of 1.65 was ingress-nginx, it ignores the example's `nginx.org/*` annotations and the chart's
+default `nginx.org/add-header`. It gives ODM its defaults, a 1 MB limit on request bodies, 60 s timeouts and no security
+headers: set their equivalents on that controller, or move to F5's NGINX Ingress Controller. With the example's
+`blockedPaths: []`, it also routes the metrics to `applications`.
 
-The `301` redirects to `/ui`, from `/` and from the pages of the UI before `/ui`, now come from `applications`: the
-Ingress sends these paths to it.
+nginx answered `/` and the pages of the UI before `/ui` with a `301` redirect to their `/ui` pages, with the query
+string kept. Nothing redirects them until ODM-13998 (redirects and compression in `applications`): they answer `404`.
 
-`applications` redirects the paths nginx did, with the query string kept:
-
-| Path | Redirect to |
+| Path | nginx redirected to |
 | --- | --- |
 | `/` | `/ui` |
 | `/frontend/endpoint/application/run/genestack/web` and `.../web/<page>` | `/ui` and `/ui/<page>` |
 | `/frontend/endpoint/application/run/genestack/signin` and `.../signin/<page>` | `/ui/signin` and `/ui/signin/<page>` |
 | `/frontend/endpoint/application/run/genestack/staticpages/privacy-notice.html` | `/ui/privacy-notice` |
 
-Links in emails sent before the upgrade, such as `.../genestack/signin/reset-password?token=...`, keep working. The
-emails ODM sends for password recovery, email confirmation and API tokens now link to the `/ui` pages directly.
+The emails ODM sends for password recovery, email confirmation and API tokens link to these pages, such as
+`.../genestack/signin/reset-password?token=...`. Their links answer `404` until ODM-13998, in emails sent before the
+upgrade too. Such a link opens with its path replaced by the `/ui` page in the table, its query string kept.
+
+nginx compressed its responses with gzip. `ui` and `user-docs` now compress their own. Nothing compresses the
+responses of `applications`, the REST API among them, until ODM-13998.
 
 `nginx.ingressScim` is gone: a separate host for SCIM is now an Ingress in `extraObjects`, see
 [SCIM with Azure AD](single-sign-on/scim/azure.md). `nginx.developmentSettings` is gone. To serve the metrics through
-an Ingress, as it did, add an Ingress of your own in `extraObjects`, see [Health and metrics](#health-and-metrics).
+the Ingress, as it did, set `ingress.blockedPaths: []`, see [Health and metrics](#health-and-metrics).
 The `Access-Control-Allow-Origin: *` header that `nginx.developmentSettings` also added is not needed: `applications`
 answers CORS itself. It returns each `Origin` that matches `genestack.connections.cORSPatterns`, which is `".*"`, every
 origin, by default.
@@ -103,93 +108,34 @@ On AWS:
   one per Service, and add the listener rules and attributes, see [AWS](clouds/aws.md#recommended-steps-for-eks-configuration).
   The target group of `applications` checks `/frontend/endpoint/isAlive` on its traffic port.
 
-### core at the root of its port
-
-`core` drops its context path `/backend` and its servlet path `/endpoint`: its API moves from `/backend/endpoint/...`
-to `/...` on port 8080. Only `applications` calls `core`. Values of your own that override `frontend.backend.url` in
-the `application.yaml` of `applications` keep `http://<release>-core:8080`: `applications` no longer appends
-`/backend`. Other calls of your own to `core` drop `/backend/endpoint`, so
-`POST <release>-core:8080/backend/endpoint/clickhouse-flags?read-only=true` becomes
-`POST <release>-core:8080/clickhouse-flags?read-only=true`.
-
-While Kubernetes replaces the `applications` and `core` pods during the upgrade, a call between an old pod and a new
-one fails, for the minutes of the rollout.
-
 ### Health and metrics
 
-`applications` and `core` serve the Spring Boot actuator, its health checks and Prometheus metrics, at `/actuator` on
-port 8080. Before 1.66 the actuator of `applications` was at `/frontend/endpoint/actuator`, and that of `core` at
-`/backend/endpoint/actuator`. `/frontend/endpoint/proxy`, which returned the metrics of `core` through `applications`,
-is gone.
+The actuators of `applications` and `core`, their health checks and Prometheus metrics, keep their paths on port 8080:
+`/frontend/endpoint/actuator` and `/backend/endpoint/actuator`. The chart's probes, ServiceMonitors and fluent-bit
+inputs call them as before.
 
-The chart's probes call `/actuator/health`, `/actuator/health/readiness` and `/actuator/health/liveness`. Its
-ServiceMonitors and fluent-bit inputs call `/actuator/prometheus`. `applications` checks the health of `core` at
-`/actuator/health` under `frontend.backend.url`.
+The Ingress routes the actuator of `applications` through `/frontend`, its health included, as nginx did. It does not
+route `core`. It answers `404` to the paths in `ingress.blockedPaths`, as nginx did: the metrics of `applications`,
+`/frontend/endpoint/actuator/prometheus`, and those of `core` through `applications`, `/frontend/endpoint/proxy`. The
+AWS Load Balancer Controller answers them through the fixed-response action
+`alb.ingress.kubernetes.io/actions.blocked`, which the chart adds. The nginx example sets `blockedPaths: []` and
+answers them with `nginx.org/server-snippets`. Another controller looks for a Service named `blocked`, which does not
+exist: block these paths in its own way.
 
-Move scrape configs and checks of your own:
-
-| Before | Now |
-| --- | --- |
-| `/frontend/endpoint/actuator/prometheus` on `applications` | `/actuator/prometheus` on port 8080 |
-| `/backend/endpoint/actuator/prometheus` on `core` | `/actuator/prometheus` on port 8080 |
-| `/frontend/endpoint/actuator/health` on `applications`, from inside the cluster | `/actuator/health` on port 8080 |
-| `/backend/endpoint/actuator/health` on `core` | `/actuator/health` on port 8080 |
-| `/frontend/endpoint/actuator/health`, from outside the cluster | `/frontend/endpoint/isAlive`, through the Ingress |
-
-`/frontend/endpoint/isAlive` answers `200` with the body `true`, to any method, without sign-in. `applications`
-answered it before 1.66 too.
-
-The Ingress routes neither actuator. Whatever reaches port 8080 of an `applications` or `core` pod reaches its
-actuator, `/actuator/prometheus` and the full health details among it.
-
-`nginx.developmentSettings` served the metrics of `applications` and `core` through the Ingress. To read them now,
-call port 8080 of the pod or its Service from inside the cluster, or forward it to your machine:
-
-```bash
-kubectl port-forward -n <namespace> service/<release>-core 8080:8080
-curl http://localhost:8080/actuator/prometheus
-```
-
-To serve an actuator through an Ingress, add an Ingress of your own in `extraObjects`. An Ingress passes the path on
-unchanged, and both actuators are at `/actuator`, so one host routes `/actuator` to one Service only. This Ingress
-serves the actuator of `applications` on a host of its own. Set the class name, annotations and TLS your Ingress
-controller needs:
-
-```yaml
-extraObjects:
-  - apiVersion: networking.k8s.io/v1
-    kind: Ingress
-    metadata:
-      name: "{{ include \"odm.fullname\" $ }}-actuator"
-    spec:
-      ingressClassName: INGRESS_CLASS
-      rules:
-        - host: "actuator-{{ .Values.global.hostname }}"
-          http:
-            paths:
-              - path: /actuator
-                pathType: Prefix
-                backend:
-                  service:
-                    name: "{{ include \"odm.fullname\" $ }}-applications"
-                    port:
-                      name: http
-```
-
-Such an Ingress serves the health and the metrics to anyone who reaches it. With an ALB, an Ingress to `core` sets
-`alb.ingress.kubernetes.io/healthcheck-path: /actuator/health/readiness` in its own annotations: `core` has no
-`service.annotations` of its own, and without the annotation the target group checks `/`.
+`nginx.developmentSettings` served these metrics through the Ingress. To serve them now, set
+`ingress.blockedPaths: []`, and remove `nginx.org/server-snippets` from the nginx example. Anyone who reaches the
+Ingress then reads them.
 
 With `networkPolicy.enabled`, the NetworkPolicy `<release>-ingress-routes` opens port 8080 of `applications`, its
 actuator included, to any address: it has no `from`. With an ALB of target type `ip`, any host in the VPC that reaches
-the pod's IP address reaches the actuator. Port 8080 of `core` stays closed to the Ingress controller, so an Ingress of
-your own to `core` needs a NetworkPolicy of your own too.
+the pod's IP address reaches the actuator, its metrics among it. Port 8080 of `core` stays closed to the Ingress
+controller, so an Ingress of your own to `core` needs a NetworkPolicy of your own too.
 
-### odm-sdk upgrade
+### odm-sdk
 
-odm-sdk 1.66 finds the server with `/frontend/endpoint/isAlive`, in place of `/frontend/endpoint/actuator/health`,
-which `applications` no longer serves. An older odm-sdk fails to connect with `Could not connect to host '<host>'`:
-upgrade odm-sdk. An older odm-sdk skips that check when you give the host as `https://<host>/frontend`.
+odm-sdk 1.66 finds the server with `/frontend/endpoint/isAlive`, in place of `/frontend/endpoint/actuator/health`.
+`/frontend/endpoint/isAlive` answers `200` with the body `true`, to any method, without sign-in. `applications` still
+serves `/frontend/endpoint/actuator/health` through the Ingress, so an older odm-sdk keeps working.
 
 ## Version 1.65
 

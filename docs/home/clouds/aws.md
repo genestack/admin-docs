@@ -90,7 +90,7 @@
         | `odm-user-docs` | `/user-docs`, `/user-docs/*` | `/user-docs/` |
         | `odm-mcp`, only with `mcp.enabled: true` | `/mcp`, `/mcp/*`, `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/*`, `/authorize`, `/token`, `/register`, `/consent`, `/auth/callback` | `/health` |
         | `odm-mailpit`, only with `mailpit.enabled: true` | `/mail`, `/mail/*` | `/mail/readyz` |
-        | `odm-applications` | `/`, `/frontend`, `/frontend/*`, `/api`, `/api/*`: the redirect to `/ui`, the REST API of the UI, the pages of the UI before `/ui`, and the public API, SCIM among it | `/frontend/endpoint/isAlive` |
+        | `odm-applications` | `/frontend`, `/frontend/*`, `/api`, `/api/*`: the REST API of the UI, the pages of the UI before `/ui`, and the public API, SCIM among it | `/frontend/endpoint/isAlive` |
 
         1. [Create a target group manually](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/create-target-group.html) for each Service in the table, and specify **any** IP address from the EKS subnet, it will be automatically replaced with the actual address by the ALB controller.
 
@@ -112,11 +112,11 @@
 
         2. [Add rules](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/listener-update-rules.html) to the HTTPS listener of the ALB. Every rule has the HTTP Host Header `ODM_FQDN`. `ODM_FQDN` - ODM url without `https://` or `http://`. For example: `odm.genestack.com`.
 
-            - Forward the HTTP path patterns of each Service in the table to its target group. An ALB rule holds 5 condition values ([quotas](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html)), and the host header takes 1 of them, so a rule takes at most 4 path patterns. The 10 paths of `odm-mcp` take 3 rules. The 5 paths of `odm-applications` take 2 rules: `/`, `/frontend` and `/frontend/*` in one, `/api` and `/api/*` in the other.
+            - Forward the HTTP path patterns of each Service in the table to its target group. An ALB rule holds 5 condition values ([quotas](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html)), and the host header takes 1 of them, so a rule takes at most 4 path patterns. The 10 paths of `odm-mcp` take 3 rules. The 4 paths of `odm-applications` take 1 rule.
 
-            - `/` and the pages of the UI before `/ui`, which old links still use, go to `odm-applications`, which answers them with a `301` redirect to their `/ui` pages, so the listener needs no redirect rules.
+            - Answer `404` with a fixed response to the path patterns `/frontend/endpoint/actuator/prometheus*` and `/frontend/endpoint/proxy*`, in a rule with a higher priority than the rule of `odm-applications`: the Prometheus metrics of `odm-applications`, and those of `odm-core` through it. The trailing `*` also covers `/frontend/endpoint/actuator/prometheus;x`, which matches neither `<path>` nor `<path>/*`: `odm-applications` strips the `;x` and serves the metrics. The chart's Ingress uses the same patterns. The rest of the actuator of `odm-applications`, at `/frontend/endpoint/actuator`, comes through `/frontend/*`, its health included. Any host that reaches port 8080 of the pod's IP address in the VPC reaches all of it, `/frontend/endpoint/actuator/prometheus` among it.
 
-            - Every other path gets the default action of the listener, such as a fixed `404` response. The ALB does not route the actuator of `odm-applications`, at `/actuator`. Any host that reaches port 8080 of the pod's IP address in the VPC reaches it, `/actuator/prometheus` and the full health details among it.
+            - Every other path, `/` among them, gets the default action of the listener, such as a fixed `404` response. Until ODM-13998 (redirects and compression in `applications`), nothing redirects `/` and the pages of the UI before `/ui`, which old links still use, to their `/ui` pages: `odm-applications` answers these pages with `404`.
 
         3. Set the security headers in the attributes of the same listener:
 
