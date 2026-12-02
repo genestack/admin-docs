@@ -9,11 +9,11 @@
 
 The Helm chart no longer deploys nginx in front of ODM. Its Ingress, named after the release, routes each path
 straight to the Service that serves it: `/ui`, `/swagger`, `/user-docs`, `/mail` and `/mcp` to their Services, and
-`/frontend` and `/api` to `applications`. The upgrade replaces the Ingress `<release>-nginx` with it.
+`/`, `/frontend` and `/api` to `applications`. The upgrade replaces the Ingress `<release>-nginx` with it.
 
 `/frontend` holds the REST API of the UI and the pages of the UI before `/ui`. `/api` holds the public API, SCIM at
 `/api/v1/scim` among it. nginx sent every path it did not route elsewhere to `applications`. The Ingress routes no
-other path, `/` among them: the Ingress controller answers `404` to it.
+other path: the Ingress controller answers `404` to it.
 
 Move your `nginx.ingress` values to `ingress`. Its `hosts` is a list of host names, without paths:
 
@@ -64,7 +64,7 @@ default `nginx.org/add-header`. It gives ODM its defaults, a 1 MB limit on reque
 headers: set their equivalents on that controller, or move to F5's NGINX Ingress Controller.
 
 nginx answered `/` and the pages of the UI before `/ui` with a `301` redirect to their `/ui` pages, with the query
-string kept. Nothing redirects them until ODM-13998 (redirects and compression in `applications`): they answer `404`.
+string kept. `applications` now answers them with the same redirect.
 
 | Path | nginx redirected to |
 | --- | --- |
@@ -74,11 +74,11 @@ string kept. Nothing redirects them until ODM-13998 (redirects and compression i
 | `/frontend/endpoint/application/run/genestack/staticpages/privacy-notice.html` | `/ui/privacy-notice` |
 
 The emails ODM sends for password recovery, email confirmation and API tokens link to these pages, such as
-`.../genestack/signin/reset-password?token=...`. Their links answer `404` until ODM-13998, in emails sent before the
-upgrade too. Such a link opens with its path replaced by the `/ui` page in the table, its query string kept.
+`.../genestack/signin/reset-password?token=...`. Their links keep working, in emails sent before the upgrade too.
 
 nginx compressed its responses with gzip. `ui` and `user-docs` now compress their own. Nothing compresses the
-responses of `applications`, the REST API among them, until ODM-13998.
+responses of `applications`, the REST API among them, until ODM-13998 (actuator paths and compression in
+`applications`).
 
 `nginx.ingressScim` is gone: a separate host for SCIM is now an Ingress in `extraObjects`, see
 [SCIM with Azure AD](single-sign-on/scim/azure.md). `nginx.developmentSettings` is gone. The Ingress routes the
