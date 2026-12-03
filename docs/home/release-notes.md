@@ -73,16 +73,18 @@ string kept. `applications` now answers them with the same redirect.
 | `/frontend/endpoint/application/run/genestack/signin` and `.../signin/<page>` | `/ui/signin` and `/ui/signin/<page>` |
 | `/frontend/endpoint/application/run/genestack/staticpages/privacy-notice.html` | `/ui/privacy-notice` |
 
-The emails ODM sends for password recovery, email confirmation and API tokens link to these pages, such as
-`.../genestack/signin/reset-password?token=...`. Their links keep working, in emails sent before the upgrade too.
+The emails ODM sends for password recovery, email confirmation and API tokens now link straight to
+`/ui/signin/reset-password`, `/ui/signin/confirm-email/<code>` and `/ui/profile`, under `mail.frontend.url`. Emails
+sent before the upgrade link to the old pages, such as `.../genestack/signin/reset-password?token=...`. The redirect
+keeps those links working.
 
-nginx compressed its responses with gzip. `ui` and `user-docs` now compress their own. Nothing compresses the
-responses of `applications`, the REST API among them, until ODM-13998 (actuator paths and compression in
-`applications`).
+nginx compressed its responses with gzip. `ui`, `user-docs` and `applications` now compress their own. `applications`
+compresses HTML, XML, JSON, text, CSS and JavaScript responses of 2 KB or more, Spring Boot's defaults. nginx also
+compressed `application/octet-stream` responses, which `applications` sends uncompressed.
 
 `nginx.ingressScim` is gone: a separate host for SCIM is now an Ingress in `extraObjects`, see
-[SCIM with Azure AD](single-sign-on/scim/azure.md). `nginx.developmentSettings` is gone. The Ingress routes the
-metrics it let through, see [Health and metrics](#health-and-metrics).
+[SCIM with Azure AD](single-sign-on/scim/azure.md). `nginx.developmentSettings` is gone. The Ingress does not
+route the metrics it let through, see [Health and metrics](#health-and-metrics).
 The `Access-Control-Allow-Origin: *` header that `nginx.developmentSettings` also added is not needed: `applications`
 answers CORS itself. It returns each `Origin` that matches `genestack.connections.cORSPatterns`, which is `".*"`, every
 origin, by default.
@@ -108,15 +110,22 @@ On AWS:
 
 ### Health and metrics
 
-The actuators of `applications` and `core`, their health checks and Prometheus metrics, keep their paths on port 8080:
-`/frontend/endpoint/actuator` and `/backend/endpoint/actuator`. The chart's probes, ServiceMonitors and fluent-bit
-inputs call them as before.
+The actuators of `applications` and `core`, their health checks and Prometheus metrics, move to `/actuator` on port
+8080, Spring Boot's default. In 1.65 they were at `/frontend/endpoint/actuator` and `/backend/endpoint/actuator`. The
+chart's probes, ServiceMonitors and fluent-bit inputs call `/actuator/health` and `/actuator/prometheus`. A probe,
+ServiceMonitor or scrape job of your own must call the new paths.
 
-The Ingress routes the actuator of `applications` through `/frontend`, its health included, as nginx did. It does not
-route `core`. It also routes two paths nginx answered with `404`: the metrics of `applications`,
-`/frontend/endpoint/actuator/prometheus`, and those of `core` through `applications`, `/frontend/endpoint/proxy`.
-Anyone who reaches the Ingress reads them. ODM-13998, which lands first, moves the actuator off `/frontend` and
-removes the proxy.
+`core` serves its API at the root of port 8080: its `/backend` context path and `/endpoint` servlet path are gone.
+Calls of your own to `<release>-core:8080/backend/endpoint/...` must drop `/backend/endpoint`. `frontend.backend.url`,
+where `applications` calls `core`, keeps its value, `http://<release>-core:8080`. `clickhouse-helper odm readonly`
+calls `/backend/endpoint/clickhouse-flags` and exits with `0` on the `404` it now gets, so it no longer sets the
+ClickHouse read-only flag. [ClickHouse Shard Addition](clickhouse/shard-addition.md) calls `core` directly instead.
+
+The Ingress routes `/`, `/frontend` and `/api` to `applications`, so it routes neither actuator. In 1.65 nginx routed
+the actuator of `applications` through `/frontend`, its health included. Unless `nginx.developmentSettings` was set,
+it answered `404` to the metrics of `applications` and to `/frontend/endpoint/proxy`, which returned the metrics of
+`core` through `applications`. `/frontend/endpoint/proxy` is gone. A monitor outside the cluster that checks
+`/frontend/endpoint/actuator/health` must check `/frontend/endpoint/isAlive` instead.
 
 With `networkPolicy.enabled`, the NetworkPolicy `<release>-ingress-routes` opens port 8080 of `applications`, its
 actuator included, to any address: it has no `from`. With an ALB of target type `ip`, any host in the VPC that reaches
@@ -126,8 +135,9 @@ controller, so an Ingress of your own to `core` needs a NetworkPolicy of your ow
 ### odm-sdk
 
 odm-sdk 1.66 finds the server with `/frontend/endpoint/isAlive`, in place of `/frontend/endpoint/actuator/health`.
-`/frontend/endpoint/isAlive` answers `200` with the body `true`, to any method, without sign-in. `applications` still
-serves `/frontend/endpoint/actuator/health` through the Ingress, so an older odm-sdk keeps working.
+`/frontend/endpoint/isAlive` answers `200` with the body `true`, to any method, without sign-in. `applications` no
+longer serves `/frontend/endpoint/actuator/health`, so odm-sdk before 1.66 does not find a 1.66 server: it fails with
+`Could not connect to host`. Upgrade odm-sdk to 1.66 with the server.
 
 ## Version 1.65
 
