@@ -367,12 +367,10 @@ After the upgrade:
     it `AVAILABLE`.
 
     The table `legacy_internal_file` keeps what the upgrade found for each 1.65 link that became an internal file:
-    `legacy_link`, `migrated`, and `availability`, `AVAILABLE` or `MISSING` when core moved the link. A scheduled
-    check updates `internal_file.availability` only. To list them all:
+    `legacy_link` and `migrated`. A scheduled check updates `internal_file.availability` only. To list them all:
 
     ```sql
-    SELECT CONCAT(i.file_id, '/', i.name) AS path, l.legacy_link, l.migrated,
-        l.availability AS upgrade_availability, i.availability
+    SELECT CONCAT(i.file_id, '/', i.name) AS path, l.legacy_link, l.migrated, i.availability
     FROM legacy_internal_file l JOIN internal_file i ON i.file_id = l.file_id;
     ```
 
