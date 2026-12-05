@@ -21,8 +21,9 @@ kubectl logs -n <namespace> deployment/<release>-odm-storage --all-containers
       encrypting data in the s3 bucket. The `s3-bucket-sse-kms.yaml` file in the chart's `examples` directory
       shows the settings.
 
-- Imports, uploads and downloads answer 503. The storage service, its rclone container or S3 is unavailable. Check
-  that the storage service's Pod is ready, then read its log.
+- Imports, uploads and downloads answer 503. The storage service, its rclone container or S3 is unavailable, or the
+  storage service did not answer a call within 120 seconds. Check that the storage service's Pod is ready, then read
+  its log.
 
 - An import answers 400 with a bucket name in the message. No storage under `genestack.storage.storages.s3` covers
   that bucket. Add a storage named after the bucket, or the storage `*`, which covers every bucket that has no

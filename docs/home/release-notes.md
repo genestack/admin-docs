@@ -582,7 +582,7 @@ as follows:
 | The link is malformed, a `file://` link lies outside the local roots or goes through a symbolic link, an `http(s)://` or `ftp://` link names a loopback or link-local host, an `ftp://` link has user info, a query or a fragment, or an `s3://` link points inside ODM's internal location | 400 |
 | No storage in `genestack.storage.storages` covers the link's bucket or host, or the file's storage was removed from it | 400, naming the bucket or host |
 | The name of an uploaded file, or the last segment of an attachment import's link, is empty, contains `/`, is `.` or `..`, has a control character, or exceeds 255 bytes | 400, before any job |
-| The storage service, rclone or the store is unavailable | 503 |
+| The storage service, rclone or the store is unavailable, or the storage service does not answer a call within 120 seconds (the transfer of an upload or a download has no time limit) | 503 |
 | The store refuses a write, such as an upload to ODM's bucket, or any other error | 500 |
 
 These answers changed:
@@ -600,8 +600,8 @@ An `ftp://` annotation link of a reference genome now becomes an external file o
 other link does, and answers as the table says. The storage service reads it over FTP. 1.65 downloaded it over HTTP,
 with `ftp://` rewritten to `http://`. A link with no readable file answers 404,
 `The system couldn't access the url <link>. Please ensure the url is valid and that ODM has permission to access it. ...`.
-When `ftp.ensembl.org` is unavailable, the request answers 503,
-`Reference genome cannot be imported due to ftp.ensembl.org can't be reached`.
+When `ftp.ensembl.org` is unavailable, or the storage service does not answer within 120 seconds, the request
+answers 503, `Reference genome cannot be imported due to ftp.ensembl.org can't be reached`.
 
 ### Search matches an internal file by its name
 
