@@ -223,12 +223,13 @@ Then core registers each row's link with the storage service:
 - Core's garbage collector deletes such a copy as it deletes a 1.66 upload: with the object that holds it, when
   that object is marked `File copy stored`. It leaves the original.
 - Any other link becomes an external file, as an import by link makes it, the other `s3://` links into ODM's 1.65
-  bucket included.
+  bucket included. So does an `ftp://` link, such as the annotations of a reference genome from Ensembl's default
+  link, `ftp://ftp.ensembl.org/...`.
 - When the storage service reads or copies the file, internal or external, the file is `AVAILABLE`, checked when
   core moved its link.
 - A link whose file is gone or unreadable becomes a file too, with availability `MISSING` or `UNREACHABLE`, so its
   bucket and key stay recorded.
-- A `raw:`, `ftp:`, `storage:` or `localfile:` link stays as it is, and its row goes.
+- A `raw:`, `storage:` or `localfile:` link stays as it is, and its row goes.
 
 Core then replaces the link with the file's id, and re-indexes in Solr the objects that held it and their tasks.
 Before the first link, core waits for the storage service as long as it takes. A call that finds the storage service
@@ -282,8 +283,8 @@ a run is `DONE`.
 
 A link whose file is gone or unreadable moves to the storage service, which registers the file with an availability:
 
-- `MISSING` when the store answers that there is no such file, such as a 404, or DNS knows no host of an `http(s)://`
-  link. An `s3://` link inside `genestack.storage.internal.location` whose object is gone becomes an internal file
+- `MISSING` when the store answers that there is no such file, such as a 404 or an FTP server's missing file or
+  directory, or DNS knows no host of an `http(s)://` or `ftp://` link. An `s3://` link inside `genestack.storage.internal.location` whose object is gone becomes an internal file
   with availability `MISSING`, and so does a link the upgrade copies whose object is gone from the old bucket.
 - `UNREACHABLE` when the store refuses the read, with 403 or 401, or fails on the way, such as a timeout, a host
   that gives rclone no answer within 60 s, or throttling. Inside `genestack.storage.internal.location` such a link
@@ -305,17 +306,18 @@ A pass over every file takes as many runs as the storage service has files, inte
 includes an internal file whose object is put at its `<file id>/<file name>`.
 
 A link fails when no storage covers its bucket or host, the storage service refuses it, such as a `file://` link
-outside `/local_data`, or rclone is down or answers another error. A `genestack.location:*` value that holds
-several URLs, such as a FASTA file and its quality file, fails too: a storage file names one file. A failed link
-keeps its old value, and its row stays in the table with `error` and `attempts`. Core logs one WARN line per failed
-link, then a summary that starts `File links stored before ODM 1.66: <n> migrated, <n> failed, <n> kept as they are`.
-An attached file whose link failed stays unreadable until its link moves. Every later start of core retries the rows
-left.
+outside `/local_data` or an `ftp://` link with user info, or rclone is down or answers another error. A
+`genestack.location:*` value that holds several URLs, such as a FASTA file and its quality file, fails too: a storage
+file names one file. A failed link keeps its old value, and its row stays in the table with `error` and `attempts`.
+Core logs one WARN line per failed link, then a summary that starts
+`File links stored before ODM 1.66: <n> migrated, <n> failed, <n> kept as they are`. An attached file whose link
+failed stays unreadable until its link moves. Every later start of core retries the rows left.
 
 Before the upgrade, make `genestack.storage.storages` cover every bucket the old links name, with credentials that
 can read it. An `"[*]"` entry covers every bucket that has no entry of its own. Old `file://` links must lie under
-`genestack.storage.local-roots`. Give the internal location room for a copy of every file 1.65 stored, those already
-inside it included: the originals stay.
+`genestack.storage.local-roots`. Old `ftp://` links need no entry, but the storage service's Pod must reach their
+servers, as [`ftp://` links are read as `anonymous`](#ftp-links-are-read-as-anonymous) says. Give the internal
+location room for a copy of every file 1.65 stored, those already inside it included: the originals stay.
 
 After the upgrade:
 
@@ -555,6 +557,20 @@ link-local, any-local or multicast address, such as `127.0.0.1`, `::1` or `169.2
 link answers 400. The storage service checks the host on every call, so a file whose host name later resolves to
 such an address fails too. Serve such files from a host with a routable address.
 
+### `ftp://` links are read as `anonymous`
+
+The storage service reads `ftp://host[:port]/path` links, as it reads `http(s)://` links. An import by link, or any
+other request that takes a link, makes an external file. ODM never writes or deletes a file on an FTP server. The
+storage service logs in as `anonymous`. It refuses a link with user info, any `@` before the host, such as
+`user:pass@` or `anonymous@`. It also refuses a query or a fragment: write a `?` or `#` in a name as `%3F` or `%23`.
+FTP needs no entry in `genestack.storage.storages`. As for `http(s)://`, the storage service refuses a host on a
+loopback, link-local, any-local or multicast address. An import with a refused `ftp://` link answers 400. A download
+from an offset sends the FTP command `REST`, and fails on a server that does not take it.
+
+The storage service's Pod must open outbound FTP connections: to port 21, or the link's port, and to the server's
+passive-mode data ports. Open them in your firewall or security groups. With `networkPolicy.enabled`, the chart's
+NetworkPolicy `<release>-egress` leaves the storage service out, so it does not limit them.
+
 ### Storage errors answer distinct HTTP statuses
 
 Imports, uploads, downloads, reference genome uploads and xrefset creation now answer the storage service's errors
@@ -563,7 +579,7 @@ as follows:
 | Cause | HTTP status |
 | --- | --- |
 | The file does not exist, or the store refuses to read it | 404; imports add hint A0003 |
-| The link is malformed, a `file://` link lies outside the local roots or goes through a symbolic link, an `http(s)://` link names a loopback or link-local host, or an `s3://` link points inside ODM's internal location | 400 |
+| The link is malformed, a `file://` link lies outside the local roots or goes through a symbolic link, an `http(s)://` or `ftp://` link names a loopback or link-local host, an `ftp://` link has user info, a query or a fragment, or an `s3://` link points inside ODM's internal location | 400 |
 | No storage in `genestack.storage.storages` covers the link's bucket or host, or the file's storage was removed from it | 400, naming the bucket or host |
 | The name of an uploaded file, or the last segment of an attachment import's link, is empty, contains `/`, is `.` or `..`, has a control character, or exceeds 255 bytes | 400, before any job |
 | The storage service, rclone or the store is unavailable | 503 |
@@ -580,7 +596,12 @@ These answers changed:
 | `POST /api/v1/reference-genomes` with an annotation source ODM cannot reach | 400 | 503 |
 | `POST /api/v1/xrefsets` with a link ODM cannot read | 400 | 404 |
 
-`ftp://` annotation links of reference genomes answer as before.
+An `ftp://` annotation link of a reference genome now becomes an external file of the storage service, as any
+other link does, and answers as the table says. The storage service reads it over FTP. 1.65 downloaded it over HTTP,
+with `ftp://` rewritten to `http://`. A link with no readable file answers 404,
+`The system couldn't access the url <link>. Please ensure the url is valid and that ODM has permission to access it. ...`.
+When `ftp.ensembl.org` is unavailable, the request answers 503,
+`Reference genome cannot be imported due to ftp.ensembl.org can't be reached`.
 
 ### Search matches an internal file by its name
 
