@@ -228,8 +228,22 @@ After every start, core moves the file links that ODM 1.65 and earlier stored to
 migration on a thread of its own and reports ready at once, so the upgrade's rollout does not wait for it. On a large
 instance the migration may take hours. A fresh installation has no such links, and its scan finds none.
 
-First, core scans table `genestack.SimpleMetainfo` in batches of 10,000 objectIds. It lists the links it finds in
-table `genestack.FileLinkMigration`, one row per distinct value:
+The migration runs in 3 steps:
+
+1. Core renames the mark `genestack.managed:data` to `File copy stored` on every file, as
+   [The upgrade copies ODM's files into the internal location](#the-upgrade-copies-odms-files-into-the-internal-location)
+   explains. It walks table `genestack.SimpleMetainfo` in batches of 10,000 objectIds, one transaction each, and
+   re-indexes the renamed files and their tasks in Solr. A file with both keys keeps `File copy stored` and loses
+   the other. Table `genestack.FileLinkMigrationScan` keeps the objectId the rename reached, in
+   `lastRenamedObjectId`. A restart of core resumes the rename there. Once the rename ends, no later start renames
+   again.
+2. This release does not include step 2, the removal of hidden attachments (BIA-310). When it ships, it runs
+   between steps 1 and 3.
+3. Core moves the file links: it scans `genestack.SimpleMetainfo`, then registers each link with the storage
+   service.
+
+In step 3, core first scans table `genestack.SimpleMetainfo` in batches of 10,000 objectIds. It lists the links it
+finds in table `genestack.FileLinkMigration`, one row per distinct value:
 
 - the links in `genestack.url:data`, `genestack:metadata$Source` and `genestack.url:annotations`;
 - the `s3://` URLs in `genestack.location:*`.
@@ -242,11 +256,11 @@ Then core registers each row's link with the storage service:
 
 - An `s3://` link inside `genestack.storage.internal.location` is copied as a new internal file, at
   `<file id>/<file name>` in the location. So is an `s3://` link outside the location that an object marked
-  `File copy stored` or `genestack.managed:data` holds in `genestack.url:data` or `genestack:metadata$Source`, in
+  `File copy stored` holds in `genestack.url:data` or `genestack:metadata$Source`, those step 1 marked included, in
   every value that holds the link, of any object and in any key. The original stays. See
   [The upgrade copies ODM's files into the internal location](#the-upgrade-copies-odms-files-into-the-internal-location).
-- Core's garbage collector deletes such a copy only with an object marked `File copy stored`, a mark the upgrade
-  gives the objects marked `genestack.managed:data`, as
+- Core's garbage collector deletes such a copy only with an object marked `File copy stored`, a mark step 1 gives
+  the objects marked `genestack.managed:data`, as
   [The upgrade copies ODM's files into the internal location](#the-upgrade-copies-odms-files-into-the-internal-location)
   says.
 - Any other link becomes an external file, as an import by link makes it. So does an `ftp://` link, such as the
@@ -267,12 +281,17 @@ Core logs the migration's progress:
 
 - `Core holds its queued tasks and its garbage collector until the file links stored before ODM 1.66 are moved:
   GET /frontend/endpoint/actuator/filelinkmigration shows the progress`, at start, when core holds them;
+- `Renaming 'genestack.managed:data' to 'File copy stored' in SimpleMetainfo: objectIds <first> to <last>, <n> per
+  batch`, when step 1 starts;
+- `Renaming 'genestack.managed:data': objectId <n> of <max>, <n> files renamed`, at most every 30 s while it renames;
+- `Renaming done: <n> files' 'genestack.managed:data' became 'File copy stored'`, when step 1 ends;
+- `Scanning SimpleMetainfo for the file links stored before ODM 1.66: objectIds <first> to <last>, <n> per batch`,
+  when the scan starts;
 - `File link scan: objectId <n> of <max>, <n> links found in <n> values`, at most every 30 s while it scans;
-- `File link scan done: <n> links of the files marked 'File copy stored' or 'genestack.managed:data' are ODM's own
-  files`, when the scan ends;
+- `File link scan done: <n> links of the files marked 'File copy stored' are ODM's own files`, when the scan ends;
 - `Moving <n> file links stored before ODM 1.66 to the storage service. ODM's own files are those of the files marked
-  'File copy stored' or 'genestack.managed:data': the storage service copies those outside its internal location
-  into it`, when the scan has found links to move;
+  'File copy stored': the storage service copies those outside its internal location into it`, when the scan has
+  found links to move;
 - `Waiting for the storage service to move the file links stored before ODM 1.66, for <n> s`, every minute while
   the storage service does not answer;
 - `File links: <done> of <total> rows done`, after every 500 rows;
@@ -287,9 +306,9 @@ Until the migration is done:
 - A file whose link has not moved yet may fail to read. An attached file that holds a 1.65 link fails to load.
   Creating an initialization task for such a file can fail, since core reads the file to create the task.
 
-The migration is done when the scan has ended and core has tried each row once. A link that failed does not keep it
-from being done. At a later start, core holds no task and no garbage collection when the scan has ended and every
-row left failed at an earlier start. It retries those rows in the background.
+The migration is done when the rename and the scan have ended and core has tried each row once. A link that failed
+does not keep it from being done. At a later start, core holds no task and no garbage collection when the rename and
+the scan have ended and every row left failed at an earlier start. It retries those rows in the background.
 
 `GET /frontend/endpoint/actuator/filelinkmigration` shows the migration's progress. Like the health check, it needs
 no login. It shows counts, and in `error` why the migration is not done yet. A link that fails goes to its row of
@@ -298,10 +317,10 @@ field when core does not answer.
 
 | Field | Value |
 | --- | --- |
-| `state` | `NOT_STARTED` until the migration starts, `SCANNING`, `MIGRATING`, then `DONE`. A start after the scan ended skips `SCANNING` |
-| `scannedObjectId` | The objectId the scan reached |
-| `maxObjectId` | The largest objectId the scan reads to |
-| `rows` | The rows of `genestack.FileLinkMigration` this run moves, found by the scan or left by an earlier run. 0 while core scans |
+| `state` | `NOT_STARTED` until the migration starts, `RENAMING` during step 1, `SCANNING` and `MIGRATING` during step 3, then `DONE`. A start after the rename ended skips `RENAMING`, and one after the scan ended skips `SCANNING` |
+| `scannedObjectId` | The objectId the current pass reached: the rename's during `RENAMING`, else the scan's |
+| `maxObjectId` | The largest objectId the current pass reads to |
+| `rows` | The rows of `genestack.FileLinkMigration` this run moves, found by the scan or left by an earlier run. 0 while core renames or scans |
 | `migrated` | The rows moved to the storage service in this run, those whose file is `MISSING` or `UNREACHABLE` included |
 | `failed` | The rows that failed in this run and stay in `genestack.FileLinkMigration`, such as a link no storage covers. A link whose file is gone or unreadable counts in `migrated`, except a link inside `genestack.storage.internal.location` whose read is refused or fails, and a link whose copy into it is refused or fails |
 | `kept` | The rows whose link stays as it is, such as a `raw:` link, in this run |
@@ -363,13 +382,13 @@ After the upgrade:
     `genestack.FileLinkMigration`, one per distinct value:
 
     - `migrated`, `failed` and `kept`: as in the endpoint's fields of the same names;
-    - `ODM's own files`: the migrated rows whose link an object marked `File copy stored` or `genestack.managed:data`
-      holds in `genestack.url:data` or `genestack:metadata$Source`;
+    - `ODM's own files`: the migrated rows whose link an object marked `File copy stored` holds in
+      `genestack.url:data` or `genestack:metadata$Source`, the objects step 1 marked included;
     - `internal files`: the migrated rows that became internal files: the copies of ODM's own `s3://` links, and the
       links inside `genestack.storage.internal.location`. Core copies only `s3://` links;
     - `external ones`: the other migrated rows, an `https://` link of ODM's own files among them;
-    - the last number: the files whose `genestack.managed:data` became `File copy stored`, or was dropped when the
-      file had both keys.
+    - the last number: the files whose `genestack.managed:data` step 1 of this run renamed to `File copy stored`, or
+      dropped when the file had both keys. 0 when an earlier start ended the rename.
 
 2. List the links that failed. Once `state` is `DONE`, the rows left in the table are those links:
 
@@ -443,15 +462,15 @@ found, visible or hidden, with `genestack.managed:data`, `true`. ODM-13114 renam
 the code only, so no version read it. Since 1.54, every UI upload made an attached file, a hidden one for an
 import. So on an instance that upgraded through 1.62, the uploads of 1.54 to 1.61 carry `genestack.managed:data`.
 
-The scan collects the links of the values that objects marked with either key hold in `genestack.url:data` and
+Step 1 renames `genestack.managed:data` to `File copy stored` on every file, before the scan. A file with both keys
+keeps `File copy stored` and loses the other. So the scan reads only `File copy stored`, and core's garbage
+collector deletes the copy with the object, the uploads of 1.54 to 1.61 included.
+
+The scan collects the links of the values that objects marked `File copy stored` hold in `genestack.url:data` and
 `genestack:metadata$Source`, their `url`, in table `genestack.FileLinkMigrationOdmLink`. It compares links by their
 bytes. Outside `genestack.storage.internal.location`, core copies an `s3://` link when it is one of them. Every
 value that holds the link, of any object, in `genestack.url:data`, `genestack:metadata$Source`,
 `genestack.url:annotations` or `genestack.location:*`, gets the same copy.
-
-In the transaction that moves an object's links, core renames the object's `genestack.managed:data` to
-`File copy stored`. An object with both keys keeps `File copy stored` and loses the other. So core's garbage
-collector deletes the copy with the object, the uploads of 1.54 to 1.61 included.
 
 For example, a GUI signal import made a hidden attachment, marked with one of the 2 keys, and wrote the same link on
 the signal group and its matrix, in values of their own. All 3 now point at one copy. When the hidden attachment is
