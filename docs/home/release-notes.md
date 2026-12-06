@@ -582,7 +582,7 @@ as follows:
 | The link is malformed, a `file://` link lies outside the local roots or goes through a symbolic link, an `http(s)://` or `ftp://` link names a loopback or link-local host, an `ftp://` link has user info, a query or a fragment, or an `s3://` link points inside ODM's internal location | 400 |
 | No storage in `genestack.storage.storages` covers the link's bucket or host, or the file's storage was removed from it | 400, naming the bucket or host |
 | The name of an uploaded file, or the last segment of an attachment import's link, is empty, contains `/`, is `.` or `..`, has a control character, or exceeds 255 bytes | 400, before any job |
-| The storage service, rclone or the store is unavailable, or the storage service does not answer a call within 120 seconds (the transfer of an upload or a download has no time limit) | 503 |
+| The storage service, rclone or the store is unavailable, or the storage service does not answer a call within 120 seconds (the transfer of an upload or a download has no time limit) | 503; an import job that cannot open its file fails with hint A0011 |
 | The store refuses a write, such as an upload to ODM's bucket, or any other error | 500 |
 
 These answers changed:
@@ -590,6 +590,7 @@ These answers changed:
 | Request | Before 1.66 | From 1.66 |
 | --- | --- | --- |
 | An import with a link ODM cannot read | A job that fails with A0003 | 404 with hint A0003, and no job |
+| An import whose job cannot open its file because the storage service is unavailable or does not answer within 120 seconds | A job that fails with A0003, 404 | A job that fails with A0011, 503; a missing or unreadable file still fails with A0003, 404 |
 | An import with an `http(s)://` link to a loopback or link-local host | A job | 400, and no job |
 | An import with an `s3://` link inside `genestack.storage.internal.location` | A job | 400, and no job |
 | `POST /api/v1/reference-genomes` with an annotation link ODM cannot read | 400 | 404 |
