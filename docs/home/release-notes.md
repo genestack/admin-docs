@@ -140,11 +140,12 @@ serves `/frontend/endpoint/actuator/health` through the Ingress, so an older odm
     the storage service's storages cover every bucket the old links name. A file whose link fails to move stays
     unreadable until a later start of core moves it. The upgrade copies to `<file id>/<file name>` in
     `genestack.storage.internal.location` every `s3://` link inside the location. It also copies every `s3://` link
-    that an object marked `File copy stored` holds in its data URL or metadata Source, as 1.62 to 1.65 marked their
-    uploads, in every value that holds the link. It keeps the originals. So the location needs room for a second
-    copy of those files, and the copies add their time to the migration. Every other link outside the location stays
-    an external file, the uploads of 1.54 to 1.61 included, read through the storage that covers its bucket: keep its
-    credentials after the upgrade.
+    that an object marked `File copy stored` or `genestack.managed:data` holds in its data URL or metadata Source, in
+    every value that holds the link. 1.62 to 1.65 marked their uploads `File copy stored`, and 1.62 marked every
+    attached file, the uploads of 1.54 to 1.61 included, `genestack.managed:data`. The upgrade keeps the originals.
+    So the location needs room for a second copy of those files, and the copies add their time to the migration.
+    Every other link outside the location stays an external file, read through the storage that covers its bucket:
+    keep its credentials after the upgrade.
     See [The upgrade moves file links to the storage service](#the-upgrade-moves-file-links-to-the-storage-service).
 
 This release adds the storage service, the only ODM component that calls rclone. Core, applications and func-job read,
@@ -241,15 +242,15 @@ Then core registers each row's link with the storage service:
 
 - An `s3://` link inside `genestack.storage.internal.location` is copied as a new internal file, at
   `<file id>/<file name>` in the location. So is an `s3://` link outside the location that an object marked
-  `File copy stored` holds in `genestack.url:data` or `genestack:metadata$Source`, in every value that holds the
-  link, of any object and in any key. The original stays. See
+  `File copy stored` or `genestack.managed:data` holds in `genestack.url:data` or `genestack:metadata$Source`, in
+  every value that holds the link, of any object and in any key. The original stays. See
   [The upgrade copies ODM's files into the internal location](#the-upgrade-copies-odms-files-into-the-internal-location).
-- Core's garbage collector deletes such a copy only with an object marked `File copy stored` before the upgrade, as
+- Core's garbage collector deletes such a copy only with an object marked `File copy stored`, a mark the upgrade
+  gives the objects marked `genestack.managed:data`, as
   [The upgrade copies ODM's files into the internal location](#the-upgrade-copies-odms-files-into-the-internal-location)
   says.
-- Any other link becomes an external file, as an import by link makes it, the uploads of 1.54 to 1.61 outside the
-  location included. So does an `ftp://` link, such as the annotations of a reference genome from Ensembl's default
-  link, `ftp://ftp.ensembl.org/...`.
+- Any other link becomes an external file, as an import by link makes it. So does an `ftp://` link, such as the
+  annotations of a reference genome from Ensembl's default link, `ftp://ftp.ensembl.org/...`.
 - When the storage service reads or copies the file, internal or external, the file is `AVAILABLE`, checked when
   core moved its link.
 - A link whose file is gone or unreadable becomes a file too, with availability `MISSING` or `UNREACHABLE`, so its
@@ -267,7 +268,11 @@ Core logs the migration's progress:
 - `Core holds its queued tasks and its garbage collector until the file links stored before ODM 1.66 are moved:
   GET /frontend/endpoint/actuator/filelinkmigration shows the progress`, at start, when core holds them;
 - `File link scan: objectId <n> of <max>, <n> links found in <n> values`, at most every 30 s while it scans;
-- `File link scan done: <n> links of the files marked 'File copy stored' are ODM's own files`, when the scan ends;
+- `File link scan done: <n> links of the files marked 'File copy stored' or 'genestack.managed:data' are ODM's own
+  files`, when the scan ends;
+- `Moving <n> file links stored before ODM 1.66 to the storage service. ODM's own files are those of the files marked
+  'File copy stored' or 'genestack.managed:data': the storage service copies those outside its internal location
+  into it`, when the scan has found links to move;
 - `Waiting for the storage service to move the file links stored before ODM 1.66, for <n> s`, every minute while
   the storage service does not answer;
 - `File links: <done> of <total> rows done`, after every 500 rows;
@@ -407,7 +412,7 @@ A0010, `Job <id> started before ODM 1.66 and holds file links: start a new impor
 
 ### The upgrade copies ODM's files into the internal location
 
-The upgrade copies the files that ODM 1.62 to 1.65 marked as its own into `genestack.storage.internal.location`.
+The upgrade copies the files that ODM marked as its own before 1.66 into `genestack.storage.internal.location`.
 Each becomes a new internal file there, at `<file id>/<file name>`, as a 1.66 upload does. `<file name>` is the last
 segment of the old link. For example, `s3://<old bucket>/GSF1/a.tsv` becomes `s3://<bucket>/<file id>/a.tsv`, or
 `s3://<bucket>/<prefix>/<file id>/a.tsv` when the location has a prefix. `<bucket>` is the location's bucket, the
@@ -417,32 +422,41 @@ original stays at its old key.
 
 No setting names the old bucket, and core does not look for it. 1.62 to 1.65 marked the objects of the files they
 wrote into their bucket, such as uploads, with the metadata `File copy stored`, `true`. Their garbage collector
-deleted the files in `genestack.url:data` and `genestack:metadata$Source` of such an object with it. The scan
-collects the links of those values, their `url`, in table `genestack.FileLinkMigrationOdmLink`, and compares links by
-their bytes. Outside `genestack.storage.internal.location`, core copies an `s3://` link when it is one of them.
-Every value that holds the link, of any object, in `genestack.url:data`, `genestack:metadata$Source`,
+deleted the files in `genestack.url:data` and `genestack:metadata$Source` of such an object with it.
+
+1.62's changeset `2025-06-24_ODM-12373_mark_attachments_as_managed_by_genestack` also marked every attached file it
+found, visible or hidden, with `genestack.managed:data`, `true`. ODM-13114 renamed that key to `File copy stored` in
+the code only, so no version read it. Since 1.54, every UI upload made an attached file, a hidden one for an
+import. So on an instance that upgraded through 1.62, the uploads of 1.54 to 1.61 carry `genestack.managed:data`.
+
+The scan collects the links of the values that objects marked with either key hold in `genestack.url:data` and
+`genestack:metadata$Source`, their `url`, in table `genestack.FileLinkMigrationOdmLink`. It compares links by their
+bytes. Outside `genestack.storage.internal.location`, core copies an `s3://` link when it is one of them. Every
+value that holds the link, of any object, in `genestack.url:data`, `genestack:metadata$Source`,
 `genestack.url:annotations` or `genestack.location:*`, gets the same copy.
 
-For example, a GUI signal import of 1.62 to 1.65 marked its hidden attachment, and wrote the same link on the signal
-group and its matrix, in values of their own. All 3 now point at one copy. When the hidden attachment is deleted,
-core's garbage collector deletes the copy, and the signal group loses its file, as in 1.65, where the collector
-deleted the original.
+In the transaction that moves an object's links, core renames the object's `genestack.managed:data` to
+`File copy stored`. An object with both keys keeps `File copy stored` and loses the other. So core's garbage
+collector deletes the copy with the object, the uploads of 1.54 to 1.61 included.
 
-Inside `genestack.storage.internal.location`, core copies the object of every `s3://` link, marked or not. With the
-location built from your 1.65 values, as above, the uploads of 1.54 to 1.61 lie inside it when the instance kept
-its `frontend.aws.bucket` and `frontend.aws.pathInBucket`, and the upgrade copies them too. A file outside the
-location, such as at the bucket's root when the location holds a folder, is copied only when a marked object holds
-its link.
+For example, a GUI signal import made a hidden attachment, marked with one of the 2 keys, and wrote the same link on
+the signal group and its matrix, in values of their own. All 3 now point at one copy. When the hidden attachment is
+deleted, core's garbage collector deletes the copy, and the signal group loses its file. 1.62 to 1.65 deleted the
+original in the same way when they had marked the attachment `File copy stored`, and kept it when the attachment
+carried `genestack.managed:data`.
+
+Inside `genestack.storage.internal.location`, core copies the object of every `s3://` link, marked or not. A file
+outside the location, such as at the bucket's root when the location holds a folder, is copied only when a marked
+object holds its link.
 
 Every other link outside the location becomes an external file, read where it is, as any other link does. These
 include:
 
-- the uploads of 1.54 to 1.61, which nothing marked. They stay in the old bucket, API responses and pages show their
-  link, and ODM never deletes them;
+- a link that no object marked with either key holds in `genestack.url:data` or `genestack:metadata$Source`;
 - a link that marked objects hold only in another key, such as `genestack.url:annotations`;
 - a link written in other bytes than a marked object's, such as in another encoding or with its scheme in another
   case, even when it names the same file. It reads the original in the old bucket;
-- files imported by link from the old bucket, unless a marked object holds the same link.
+- data files imported by link from the old bucket, unless a marked object holds the same link.
 
 For each link that core copies:
 
@@ -474,24 +488,24 @@ For each link that core copies:
   the location until a later start of the storage service removes it.
 
 Core's garbage collector deletes a copy as it deletes a 1.66 upload, and leaves the original. It deletes the copy
-only with an object marked `File copy stored` before the upgrade, such as an upload of 1.62 to 1.65, that holds it
-in `genestack.url:data` or `genestack:metadata$Source`. The other objects that hold the copy then lose their file,
-as in 1.65, where the collector deleted the original. The upgrade marks no object. The copies of links that no
-marked object holds, inside the location, such as uploads of 1.54 to 1.61, stay there when their objects are
-deleted, as their originals stayed in 1.65.
+only with an object marked `File copy stored` that holds it in `genestack.url:data` or `genestack:metadata$Source`.
+That object is one 1.62 to 1.65 marked, such as an upload, or one whose `genestack.managed:data` the upgrade
+renamed, such as an upload of 1.54 to 1.61. The other objects that hold the copy then lose their file. 1.62 to 1.65
+did the same with the originals of the objects they marked `File copy stored`. They kept the files of the objects
+marked `genestack.managed:data`, since their collector read only `File copy stored`. 1.66 deletes those copies with
+their objects, as 1.59 to 1.61 deleted the files of attachments with them. The copies of links that no marked
+object holds, inside the location, stay there when their objects are deleted, as their originals stayed in 1.65.
 
 The upgrade deletes no original, inside the location or in the old bucket. A later release deletes the originals
 (BIA-301). Core copies none of these:
 
 - the files of `https://` links into the old bucket, which stay external files and still read it there;
-- the files of the `s3://` links outside `genestack.storage.internal.location` that no marked object holds in
-  `genestack.url:data` or `genestack:metadata$Source`, the uploads of 1.54 to 1.61 included. They stay external
-  files and still read their bucket;
+- the files of the `s3://` links outside `genestack.storage.internal.location` that no object marked
+  `File copy stored` or `genestack.managed:data` holds in `genestack.url:data` or `genestack:metadata$Source`. They
+  stay external files and still read their bucket;
 - objects that no link points to;
 - data files that gui-importer listed as free text in the sample attribute `Data Files / Raw`, since the scan reads
-  only file links;
-- on an instance whose uploads all predate 1.62, every file outside `genestack.storage.internal.location`, since no
-  object is marked.
+  only file links.
 
 Before the upgrade:
 
@@ -533,7 +547,7 @@ file, so no write replaces a file.
 Before 1.66, ODM wrote attachments to `<study>/<file name>`, and UI imports and multipart signal, cell and metadata
 imports to `<study>/<timestamp>/<file name>`. A UI attachment replaced a file of the same name. The upgrade copies
 to `<file id>/<file name>` every `s3://` link inside the location, and outside it only the links of objects marked
-`File copy stored`, as
+`File copy stored` or `genestack.managed:data`, as
 [The upgrade copies ODM's files into the internal location](#the-upgrade-copies-odms-files-into-the-internal-location)
 says. It leaves the originals at their old paths.
 
@@ -571,7 +585,8 @@ upgrade copies every `s3://` link inside the location to a new internal file, as
 so those files keep working once their links have moved. An import by link and a metadata replace with their 1.65 links
 fail, before the migration and after it. Core holds export and download tasks until the migration is done. A file
 whose link fails to move keeps its 1.65 link, and these calls fail on it until a later start of core moves it.
-Outside the location, the upgrade copies only the links of objects marked `File copy stored`, as
+Outside the location, the upgrade copies only the links of objects marked `File copy stored` or
+`genestack.managed:data`, as
 [The upgrade copies ODM's files into the internal location](#the-upgrade-copies-odms-files-into-the-internal-location)
 says.
 
