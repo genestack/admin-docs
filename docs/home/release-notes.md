@@ -339,9 +339,11 @@ A link fails when no storage covers its bucket or host, the storage service refu
 outside `/local_data` or an `ftp://` link with user info, or rclone is down or answers another error. A
 `genestack.location:*` value that holds several URLs, such as a FASTA file and its quality file, fails too: a storage
 file names one file. A failed link keeps its old value, and its row stays in the table with `error` and `attempts`.
-Core logs one WARN line per failed link, then a summary that starts
-`File links stored before ODM 1.66: <n> migrated, <n> failed, <n> kept as they are`. An attached file whose link
-failed stays unreadable until its link moves. Every later start of core retries the rows left.
+Core logs one WARN line per failed link, then a summary:
+`File links stored before ODM 1.66: <n> migrated, <n> failed, <n> kept as they are. Of those migrated, <n> are ODM's
+own files, <n> became internal files and <n> external ones; <n> files' 'genestack.managed:data' became 'File copy
+stored'. SELECT value, error, attempts, objects FROM FileLinkMigration lists the failed ones`. An attached file whose
+link failed stays unreadable until its link moves. Every later start of core retries the rows left.
 
 Before the upgrade, make `genestack.storage.storages` cover every bucket the old links name, with credentials that
 can read it. An `"[*]"` entry covers every bucket that has no entry of its own. Old `file://` links must lie under
@@ -356,6 +358,18 @@ After the upgrade:
     ```shell
     curl https://<odm-host>/frontend/endpoint/actuator/filelinkmigration
     ```
+
+    Then read core's summary line, `File links stored before ODM 1.66: ...`. Its counts are this run's rows of
+    `genestack.FileLinkMigration`, one per distinct value:
+
+    - `migrated`, `failed` and `kept`: as in the endpoint's fields of the same names;
+    - `ODM's own files`: the migrated rows whose link an object marked `File copy stored` or `genestack.managed:data`
+      holds in `genestack.url:data` or `genestack:metadata$Source`;
+    - `internal files`: the migrated rows that became internal files: the copies of ODM's own `s3://` links, and the
+      links inside `genestack.storage.internal.location`. Core copies only `s3://` links;
+    - `external ones`: the other migrated rows, an `https://` link of ODM's own files among them;
+    - the last number: the files whose `genestack.managed:data` became `File copy stored`, or was dropped when the
+      file had both keys.
 
 2. List the links that failed. Once `state` is `DONE`, the rows left in the table are those links:
 
