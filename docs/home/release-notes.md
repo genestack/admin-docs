@@ -190,6 +190,29 @@ storage:
 only scheme the storage service accepts. It does not start when the location is missing, malformed or of another
 scheme, or when `genestack.storage.storages.s3` has neither an entry named after its bucket nor `"[*]"`.
 
+Each call of the storage service's health or readiness check reads the object `.health/storage-service` under the
+location, such as `s3://main/storage/.health/storage-service` for the location `s3://main/storage`. The chart's
+readiness probe calls it every 5 s, and the storage service's gRPC health service calls it every 5 s too. When the
+object is missing, the check lists `.health` and writes the object, one line of text. So the credentials of the storage
+that covers the location's bucket need `s3:GetObject` and `s3:PutObject` on that object, and `s3:ListBucket` on the
+bucket. The check fails when the store does not answer within 2 s, refuses the read, the list or the write, or answers
+404 to both read and write, as a load balancer does for a host it no longer routes. The storage service logs
+`Internal storage unreachable: cannot read or write <object>` when the check starts failing.
+
+While the check fails, the storage Pod is not ready, so it leaves the DNS answer of the storage service's headless
+Service. Core, applications and func-job keep calling it over the gRPC connections they already hold, until those
+disconnect. A starting storage Pod does not pass its startup probe either: with the chart's defaults, Kubernetes
+restarts its `storage` container after 15 failed probes, 10 s apart. The storage service's gRPC health reports the
+same check. Core and applications show it as `dependencies.storage` in their `/actuator/health`, which their startup
+probes read. So core and applications fail their startup probes too, and Kubernetes restarts their containers when the
+probes' budget runs out: with the chart's defaults, 180 failed probes for core and 60 for applications, 10 s apart.
+
+Before its first link, core's migration of file links reads the storage service's gRPC health every 5 s until it
+reports healthy. After that, the migration does not check it again. So when the internal storage is already
+unreachable as the migration starts, core waits and marks no file `MISSING`. An outage that starts later can still
+mark files `MISSING`. See
+[The upgrade moves file links to the storage service](#the-upgrade-moves-file-links-to-the-storage-service).
+
 The storage service writes each file at `<file id>/<file name>` under the location, and records only the file's
 name. To move ODM's internal storage to another bucket or prefix, copy its objects there, change the location and
 restart the storage service. The database needs no change. The upgrade copies the files that ODM 1.65 and earlier
