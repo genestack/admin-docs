@@ -663,6 +663,7 @@ as follows:
 | Cause | HTTP status |
 | --- | --- |
 | The file does not exist, or the store refuses to read it | 404; imports add hint A0003 |
+| A restarted attachment import of an uploaded file finds the upload gone, as below | 404; the job fails with hint A0012 |
 | The link is malformed, a `file://` link lies outside the local roots or goes through a symbolic link, an `http(s)://` or `ftp://` link names a loopback or link-local host, an `ftp://` link has user info, a query or a fragment, or an `s3://` link points inside ODM's internal location | 400 |
 | No storage in `genestack.storage.storages` covers the link's bucket or host, or the file's storage was removed from it | 400, naming the bucket or host |
 | The name of an uploaded file, or the last segment of an attachment import's link, is empty, contains `/`, is `.` or `..`, has a control character, or exceeds 255 bytes | 400, before any job |
@@ -688,12 +689,23 @@ with `ftp://` rewritten to `http://`. A link with no readable file answers 404,
 When `ftp.ensembl.org` is unavailable, or the storage service does not answer within 120 seconds, the request
 answers 503, `Reference genome cannot be imported due to ftp.ensembl.org can't be reached`.
 
+`PUT /api/v1/jobs/{jobExecId}/restart` now restarts an attachment import. An import from a link,
+`POST /api/v1/jobs/import/file`, copies the file again on a restart: ODM deletes the copy when it cannot make the
+attached file from it. Once ODM has made the attached file, a restart copies nothing and reruns only the failed steps.
+When an import of an uploaded file, `POST /api/v1/jobs/import/file/multipart`, fails as ODM makes the attached file,
+ODM deletes the upload and its metadata file. A restart of that job then fails with hint A0012, 404,
+`The uploaded file is gone, so this import cannot run again. Please upload the file again.` Upload the file again in
+a new import.
+
 ### Search matches an internal file by its name
 
 ODM 1.66 stores a storage service file id where it stored a link, in three metadata keys: `genestack.url:data`,
 `genestack:metadata$Source` and `genestack.url:annotations`. With the id, the value holds an external file's link or
-an internal file's name. Free-text search matches that link or name, and facets skip these values. So a search no
-longer matches the link of a file in ODM's internal storage, only its name. API responses show the link or the name.
+an internal file's name. Search indexes an external file's link as an external link, the type 1.65 gave every link
+in these keys. So free-text search, a field filter and a facet on these keys find external files by link, as
+in 1.65. Search indexes an internal file's name as a string: under the same key, the name gets a string field and
+facet of its own, apart from the external links' field and facet. So a search no longer matches the link of a file in
+ODM's internal storage, only its name. API responses show the link or the name.
 
 ## Version 1.65
 
