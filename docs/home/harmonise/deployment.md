@@ -1,11 +1,11 @@
 # Harmonise deployment
 
-Harmonise lets Curators prepare the raw files of a study for ODM with the help of a large language model (LLM). Each Harmonise run is a Pod that the `applications` service starts through the Kubernetes API, in the release namespace, and steers over a gRPC stream. The run Pod reads the study's files from S3, writes the harmonised study it exports back to S3, as a package of files, calls ODM's REST API with a token of the Curator who started it, and calls the LLM provider the Curator chose, with the Curator's own API key.
+Harmonise lets Curators prepare the raw files of a study for ODM with the help of a large language model (LLM). Each Harmonise run is a Pod that the `applications` service starts through the Kubernetes API, in the release namespace, and steers over a gRPC stream. The run Pod reads the study's files from S3 through ODM's storage service, imports the harmonised study through ODM's REST API with a token of the Curator who started it, and calls the LLM provider the Curator chose, with the Curator's own API key.
 
 This page covers what a deployment needs for Harmonise: its settings in the Helm chart, the Kubernetes permissions, and the network access of the run Pods.
 
 !!! note
-    Harmonise is always on: there is no flag to enable it. Its settings have defaults in the chart, and only the storage the runs read and write has to be set for your infrastructure, with the StorageClass of their temporary directory where the cluster's default does not fit (see [Temporary directory](#temporary-directory)).
+    Harmonise is always on: there is no flag to enable it. Its settings have defaults in the chart, and only the bucket the runs read by default has to be set for your infrastructure, with the StorageClass of their temporary directory where the cluster's default does not fit (see [Temporary directory](#temporary-directory)).
 
 ## Components
 
@@ -13,6 +13,7 @@ This page covers what a deployment needs for Harmonise: its settings in the Helm
 | --- | --- |
 | `applications` | Serves the Harmonise REST API at `/api/v1/harmonisation`, which the chart's Ingress routes to it with the rest of `/api`; starts and deletes the run Pods through the Kubernetes API; serves the run streams over gRPC, on port 9090. |
 | Run Pods | One per run, named `harmonisation-run-<run id>` and labelled `genestack.com/kind: harmonisation-run`, in the release namespace beside processors-controller's jobs. Image `genestack/harmonisation`. They mount no ServiceAccount token and drop every Linux capability. Each mounts a volume of its own over `/tmp`, its temporary directory, created and deleted with the Pod. |
+| Storage service | Lists and reads the buckets the runs read, for the run Pods, which call its gRPC API on port 9090. Run Pods hold no storage credentials. |
 | ClickHouse, database `harmonisation` | The history of every run, kept for good; the LLM providers and their models; each Curator's LLM credentials; and the record of every run's API token, never the token itself. |
 
 The LLM providers and models Curators choose from are data in ODM, not chart values: users with the Harmonisation Administrator permission manage them in the ODM user interface. Every instance starts with two, Anthropic (`https://api.anthropic.com`) and OpenAI (`https://api.openai.com`).
@@ -27,11 +28,7 @@ applications:
     "/var/lib/genestack/properties/application.yaml":
       frontend:
         harmonisation:
-          s3:
-            bucket: "<bucket>"
-            region: "<region>"
-            access-key-id: "<access key id>"
-            secret-access-key: "<secret access key>"
+          bucket: "<bucket>"
 ```
 
 Helm merges these values with the chart's own, so set only the keys you change.
@@ -60,10 +57,7 @@ Helm merges these values with the chart's own, so set only the keys you change.
 | `pod.metadata.labels` | empty | Labels each run Pod and its temporary directory's claim get besides their own. |
 | `pod.metadata.annotations` | empty | Annotations each run Pod gets besides its own. |
 | `odm.url` | `http://<fullname>-applications:<applications.service.http.port>` | ODM's REST API, as run Pods call it. |
-| `s3.bucket` | empty | The bucket a run lists and extracts when the Curator names none, and the one its export writes the package to. Empty: no run can export. |
-| `s3.endpoint` | empty | The S3 endpoint, for S3-compatible storage such as MinIO. Empty for AWS S3. |
-| `s3.region` | empty | The bucket's region. |
-| `s3.access-key-id`, `s3.secret-access-key` | empty | The access key run Pods read and write S3 with. |
+| `bucket` | empty | The bucket a run lists and extracts when the Curator names none. Empty: a request that names no bucket is refused with `400 Bad Request`. See [Storage for run Pods](#storage-for-run-pods). |
 
 `<fullname>` is the chart's full name: `fullnameOverride` if set, otherwise the release name if it contains `odm`, otherwise `<release>-odm`.
 
@@ -77,26 +71,22 @@ A run that cannot pull its image stays `PENDING`, and the Curator sees the reaso
 
 `applications` serves the run streams on port 9090 (`grpc.port`), which the chart adds to its container and to its Service, as the port `grpc`. Only the run Pods dial it.
 
-The stream is neither authenticated nor encrypted: a run Pod identifies itself only by its run id, and `applications` trusts it. Run ids are sequential, and appear in the run Pods' names. So any Pod that reaches the port and names an open run's id is answered as that run. For a run started since `applications` last restarted, it gets the run's token, which acts in ODM as the Curator who started the run, the S3 access key, and that Curator's LLM key. For a run resumed after a restart, it gets the S3 access key only: `applications` held the token and the LLM key in memory only (see [Restarts of `applications`](#restarts-of-applications)). Once a run is over, its stream carries none of the three. Limit which Pods reach the port:
+The stream is neither authenticated nor encrypted: a run Pod identifies itself only by its run id, and `applications` trusts it. Run ids are sequential, and appear in the run Pods' names. So any Pod that reaches the port and names an open run's id is answered as that run. For a run started since `applications` last restarted, it gets the run's token, which acts in ODM as the Curator who started the run, and that Curator's LLM key. For a run resumed after a restart, it gets neither: `applications` held them in memory only (see [Restarts of `applications`](#restarts-of-applications)). Once a run is over, its stream carries neither. Limit which Pods reach the port:
 
 - **Keep `applications.service.type` at `ClusterIP`.** With `NodePort` or `LoadBalancer`, the port is exposed outside the cluster too.
 - **Set `networkPolicy.enabled: true`** where Harmonise is used. It is `false` by default, and then any Pod in the cluster can reach the port. With it, the chart's ingress policy admits the Pods of the release namespace, processors-controller's transformation jobs and the run Pods included, and those of the `monitoring` and `clickhouse-operator` namespaces.
 
-### S3 for run Pods
+### Storage for run Pods
 
-Runs read study files from S3, or from S3-compatible storage. `applications` sends each run Pod the endpoint, region and access key over its stream, never in the Pod's spec, and the Curator names the bucket and path to read, `s3.bucket` by default. An export writes the run's package to `s3.bucket`, under `harmonisation/runs/<run id>/<step id>/`.
+Runs read study files from S3, or from S3-compatible storage, through ODM's storage service. The Curator names the bucket and path to read, `bucket` by default. The run Pod lists the folder through the storage service, then has it register and read each file the run reads. Run Pods hold no storage credentials, and `applications` sends them none: the storage service reads every bucket with the credentials of its own storages, `genestack.storage.storages` in `storage.secretFiles`. Each run Pod gets the storage service's gRPC address in its `STORAGE_TARGET` environment variable: the address `applications` calls it on, `<fullname>-storage-headless:9090` with the chart's defaults.
 
-Run Pods mount no ServiceAccount token, so IAM roles for service accounts, or workload identity, do not apply to them: set `s3.access-key-id` and `s3.secret-access-key`. This key is the deployment's, not a run's: every run gets it, and so does anything that reaches the run stream (see [gRPC port 9090](#grpc-port-9090)), and nothing revokes it when a run ends. The key's own policy is the only limit on what runs read and write: Curators can name any bucket to read, and the run Pod holds the key itself, so it can write anywhere the key allows.
+A run reads a bucket only if a storage under `genestack.storage.storages.s3` covers it: one named after the bucket, or `"[*]"` for every bucket without its own (see [Problems with S3](../troubleshooting/aws-s3.md)). Allow that storage's credentials to list the bucket (`s3:ListBucket`) and read its files (`s3:GetObject`). On a bucket encrypted with SSE-KMS under a customer-managed KMS key, they also need `kms:Decrypt` on that KMS key (see [Cross-account S3 access](../clouds/aws.md#cross-account-s3-access)).
 
-Allow the key to list and read the buckets the runs read (`s3:ListBucket`, `s3:GetObject`), and to write to `s3.bucket` under `harmonisation/runs/` (`s3:PutObject`, `s3:AbortMultipartUpload`), and nothing more. Without `s3:PutObject` there, every export fails with `AccessDenied`. Without `s3:AbortMultipartUpload`, a failed export can leave incomplete parts in the bucket. A run Pod stopped during an upload, by `pod.active-deadline-seconds` or for exceeding `pod.memory`, leaves incomplete parts that nothing aborts: a lifecycle rule on `s3.bucket` with `AbortIncompleteMultipartUpload` on the prefix `harmonisation/runs/` removes them.
+The storage service leaves the files of its internal location, `genestack.storage.internal.location`, out of every listing, and refuses to read a link inside it. So a run reads the internal location's bucket only outside the location's prefix, and nothing of a bucket that is the internal location as a whole, `s3://<bucket>`.
 
-On a bucket encrypted with SSE-KMS under a customer-managed KMS key, the key also needs `kms:Decrypt` on that KMS key to read, and `kms:GenerateDataKey` and `kms:Decrypt` to write, a multipart upload included (see [Cross-account S3 access](../clouds/aws.md#cross-account-s3-access)).
+Runs write no file to a bucket. An export uploads the harmonised study's `study.tsv` and `samples.tsv` to ODM's multipart imports, as the Curator who started the run, and ODM keeps them in its internal storage, as it keeps every upload. An `upload-to-odm` step imports the files of a listing by their `s3://` links, and ODM reads them through the storage service, as for any import by link.
 
-With either half of the key left empty, the run Pod falls back to the AWS SDK's default credential chain, which on a cloud node may pick up the node's own role from the instance metadata service.
-
-These settings are in `application.yaml`, which the chart renders into a ConfigMap, the secret access key included. Restrict who may read ConfigMaps in the release namespace accordingly.
-
-When a run imports files into ODM, ODM reads them itself: an upload's files from the bucket they were listed in, an export's package from `s3.bucket`. Each of these buckets must also be one ODM can import from.
+The storage service authenticates no caller. Any Pod that reaches its port 9090, a run Pod and the code a model writes in it included, can list and read every bucket its storages cover, and read or delete ODM's own files by their ids. With `networkPolicy.enabled: true`, the chart's ingress policy admits the Pods of the release namespace, run Pods included, and those of the `monitoring` and `clickhouse-operator` namespaces. With it `false`, the default, any Pod in the cluster can reach the port. Limit each storage's credentials to the buckets ODM needs.
 
 ### ClickHouse database `harmonisation`
 
@@ -210,7 +200,7 @@ Run Pods connect to:
 | kube-dns, in `kube-system`, port 53 (UDP and TCP) | Name resolution for every destination below. |
 | `applications`, port 9090 (`grpc.target`) | The run stream. |
 | `applications`, port 8080 (`odm.url`) | ODM's REST API, with the Curator's token. |
-| The S3 endpoint (`s3.endpoint`, or AWS S3's regional endpoint) | The study files, and the package an export writes. |
+| The storage service, `<fullname>-storage-headless`, port 9090 | The study files. The Service is headless: its name resolves to the storage service's Pods, which run Pods connect to directly. |
 | Each LLM provider's base URL, over HTTPS | The LLM calls, with the Curator's API key. |
 
 The chart's NetworkPolicies select Pods by `app.kubernetes.io/instance`, which run Pods do not carry unless `pod.metadata.labels` adds it, so the chart does not restrict their egress. If your cluster does (a default-deny NetworkPolicy, an egress firewall), allow traffic from Pods labelled `genestack.com/kind: harmonisation-run` to these destinations.
@@ -224,8 +214,8 @@ These requests leave your network. Offer only providers your organisation accept
 ## Security notes
 
 - **LLM keys are stored in plaintext** in ClickHouse, in `harmonisation.UserLlmCredentials`. Anyone who can read the database or its backups can read every Curator's key. Deleting or replacing credentials writes a new version of the row, without the old key. Earlier versions keep that key until ClickHouse merges the rows, in the background, at a time it chooses. ODM never returns a key through its API or user interface.
-- **The run stream is not authenticated or encrypted.** A Pod that reaches port 9090 and names the id of a run started since `applications` last restarted gets the run's token, which acts as its Curator in ODM, the S3 access key, and the Curator's LLM key. For a run resumed after a restart, it gets the S3 access key. With `networkPolicy.enabled: false`, the chart's default, any Pod in the cluster can reach the port. See [gRPC port 9090](#grpc-port-9090).
-- **The S3 access key is the deployment's**: every run gets the same one. With its write on `harmonisation/runs/`, any run Pod, and whoever opens a run stream, can overwrite another run's package, even between that run's export writing a file and ODM importing it. See [S3 for run Pods](#s3-for-run-pods).
+- **The run stream is not authenticated or encrypted.** A Pod that reaches port 9090 and names the id of a run started since `applications` last restarted gets the run's token, which acts as its Curator in ODM, and the Curator's LLM key. With `networkPolicy.enabled: false`, the chart's default, any Pod in the cluster can reach the port. See [gRPC port 9090](#grpc-port-9090).
+- **The storage service authenticates no caller.** A run Pod, and the code a model writes in it, can list and read every bucket the storage service's storages cover, and read or delete ODM's own files by their ids, as any Pod that reaches the storage service can. See [Storage for run Pods](#storage-for-run-pods).
 
 ## Troubleshooting
 
@@ -245,6 +235,5 @@ kubectl -n <namespace> logs harmonisation-run-<run id>
 - **A run is `FAILED` after a restart of `applications`:** its Pod had not reported ready, or did not reconnect within `grpc.reconnect-window` (see [Restarts of `applications`](#restarts-of-applications)).
 - **The Harmonise API answers 503:** `applications` cannot reach the Kubernetes API or ClickHouse; check its log.
 - **A run's LLM check fails with `LLM_UNREACHABLE`:** the run Pod cannot reach the provider (see [Egress to the LLM providers](#egress-to-the-llm-providers)).
-- **A run cannot list files:** the S3 settings, or the run Pod's egress to the S3 endpoint (see [S3 for run Pods](#s3-for-run-pods)).
-- **An export fails with `Failed to write the package to s3://...` and `AccessDenied`:** the S3 key lacks `s3:PutObject` on `s3.bucket` under `harmonisation/runs/`, or, on an SSE-KMS bucket, `kms:GenerateDataKey` (see [S3 for run Pods](#s3-for-run-pods)).
+- **A run cannot list files:** no storage of the storage service covers the bucket, its credentials lack `s3:ListBucket` on it, the folder is inside the storage service's internal location, or the run Pod cannot reach the storage service on port 9090 (see [Storage for run Pods](#storage-for-run-pods)).
 - **A step fails with `No space left`:** the run's temporary directory is full. Raise `pod.temporary-directory.size` (see [Temporary directory](#temporary-directory)).
