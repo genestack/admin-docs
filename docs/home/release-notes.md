@@ -187,8 +187,9 @@ The storage service's health check reads the object `<location>/.health/storage-
 missing. So the credentials of the storage that covers the location's bucket need `s3:GetObject` and `s3:PutObject`
 on that object, and `s3:ListBucket` on the bucket. The check fails when the store refuses one of these calls or does
 not answer within 2 s. The storage service then logs `Internal storage unreachable: cannot read or write <object>`,
-and its Pod is not ready. A storage, core or applications container that starts meanwhile fails its startup probe,
-and Kubernetes restarts it.
+and its Pod is not ready. A storage, core or applications container that starts meanwhile fails its startup probe.
+Kubernetes restarts it once the probe's failures run out: 15 for storage, 180 for core and 60 for applications, 10 s
+apart.
 
 ### The upgrade moves file links to the storage service
 
@@ -217,7 +218,8 @@ garbage collector deletes an original: a later release does (BIA-301).
 
 The upgrade copies the files already inside the location too, and the copies lengthen the migration. The storage
 service runs at most 4 copies at once, set by
-`storage.files."/app/config/application.yaml".genestack.storage.rclone.maxCopies`. Raising it needs more memory for
+`storage.files."/app/config/application.yaml".genestack.storage.rclone.maxCopies`. Attachment imports from a link
+share these slots, so they wait while the migration copies. Raising the number needs more memory for
 rclone, `storage.rclone.resources.limits.memory`, default `1536Mi`. A copy fails after 1 hour, its wait for a copy
 slot included, so a file whose copy takes longer never moves.
 
@@ -246,10 +248,7 @@ from 0.
 
 At start, core logs `Core holds its queued tasks and its garbage collector until the file links stored before ODM
 1.66 are moved: GET /frontend/endpoint/actuator/filelinkmigration shows the progress`. It logs one WARN line per
-failed link and, when done, a summary: `File links stored before ODM 1.66: <n> migrated, <n> failed, <n> kept as they
-are. Of those migrated, <n> are ODM's own files, <n> became internal files and <n> external ones; <n> files'
-'genestack.managed:data' became 'File copy stored'. SELECT value, error, attempts, objects FROM FileLinkMigration
-lists the failed ones`. The first 3 counts are the endpoint's.
+failed link and, when done, a summary starting `File links stored before ODM 1.66:` with the endpoint's counts.
 
 A `MISSING` or `UNREACHABLE` file has size -1 and stays unreadable until the storage service's scheduled availability
 check reads it and marks it `AVAILABLE`. Two chart keys set the check:
@@ -332,10 +331,9 @@ Kubernetes restarts it. Unlike ODM's JVM services:
 
 The storage service writes every file it puts into ODM's bucket, uploads and imported copies alike, at
 `<file id>/<file name>` under `genestack.storage.internal.location`, and records only the file's name. `<file id>` is
-the storage service's id of the file, so no write replaces a file. Before 1.66, ODM wrote attachments to
-`<study>/<file name>`, and UI and multipart imports to `<study>/<timestamp>/<file name>`. To move ODM's internal
-storage to another bucket or prefix, copy its objects there, change the location and restart the storage service.
-The database needs no change.
+the storage service's id of the file, so no write replaces a file. To move ODM's internal storage to another bucket
+or prefix, copy its objects there, change the location and restart the storage service. The database needs no
+change.
 
 An attachment import, `POST /api/v1/jobs/import/file` or `POST /api/v1/jobs/import/file/multipart`, of a name the
 study already has answers 409 "A file with this name is already attached to the study." A UI upload of such a name
@@ -390,10 +388,11 @@ follows:
 | The storage service, rclone or the store is unavailable, or the storage service does not answer a call within 120 s. An upload's or a download's transfer has no time limit | 503. An import job that cannot open its file fails with hint A0011 |
 | The store refuses a write, such as an upload to ODM's bucket, or any other error | 500 |
 
-Before 1.66, an import with a link ODM cannot read, to a loopback or link-local host, or inside the internal location
-made a job, and a link ODM could not read or reach failed that job with A0003, 404. These imports now answer 404 or
-400 and make no job. `POST /api/v1/reference-genomes` and `POST /api/v1/xrefsets` answered 400 where they now answer
-404 or 503.
+Before 1.66, an import with a link ODM could not read, to a loopback or link-local host, or inside the internal
+location made a job, which failed with A0003 for an unreadable link. These imports now make no job: an unreadable link
+answers 404 with hint A0003, and the other two answer 400. A job that cannot reach the storage now fails with A0011,
+503, where it failed with A0003, 404. `POST /api/v1/reference-genomes` and `POST /api/v1/xrefsets` answered 400 where
+they now answer 404 or 503.
 
 A reference genome's `ftp://` annotation link, such as Ensembl's default, is now read over FTP. 1.65 rewrote it to
 `http://`. When `ftp.ensembl.org` is unavailable, the request answers 503,
