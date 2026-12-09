@@ -129,6 +129,284 @@ odm-sdk 1.66 finds the server with `/frontend/endpoint/isAlive`, in place of `/f
 `/frontend/endpoint/isAlive` answers `200` with the body `true`, to any method, without sign-in. `applications` still
 serves `/frontend/endpoint/actuator/health` through the Ingress, so an older odm-sdk keeps working.
 
+### The storage service replaces the rclone Deployment
+
+!!! danger
+
+    After the upgrade, core moves the file links of earlier versions to the storage service in the background, which
+    may take hours on a large instance. Until a file's link has moved, the file may fail to read. Before you upgrade,
+    make the storage service's storages cover every bucket the old links name. The internal location needs room for a
+    second copy of ODM's own files. See
+    [The upgrade moves file links to the storage service](#the-upgrade-moves-file-links-to-the-storage-service).
+
+This release adds the storage service, the only ODM component that calls rclone. Core, applications and func-job read,
+write and copy files through it. It runs two containers in one Pod, `storage` and `rclone`, under the `storage` key of
+the Helm chart. The standalone `rclone` Deployment and Service, and the `rclone` key, are removed.
+
+The storage settings move to the `storage` key:
+
+| Before 1.66 | From 1.66 |
+| --- | --- |
+| `genestack.rclone` in the `core`, `applications` and `funcJob` files | `genestack.storage.storages` in `storage.secretFiles` |
+| `frontend.aws.bucket` and `frontend.aws.pathInBucket` in the `applications` files | `genestack.storage.internal.location` in `storage.files`, a URL: `s3://<bucket>` or `s3://<bucket>/<pathInBucket>` |
+
+Remove every `genestack.rclone` block and both `frontend.aws` settings from your values. `storage.secretFiles`
+is stored in a Kubernetes Secret, so the storages' credentials stay out of ConfigMaps. The `s3-bucket-*.yaml` files
+in the chart's `examples` directory show the new shape. For example:
+
+```yaml
+storage:
+  files:
+    "/app/config/application.yaml":
+      genestack:
+        storage:
+          internal:
+            location: "s3://<AWS_S3_BUCKET_NAME>"
+  secretFiles:
+    "/app/config/storages/application.yaml":
+      genestack:
+        storage:
+          storages:
+            s3:
+              "[*]":
+                provider: "AWS"
+                envAuth: true
+                region: "<AWS_REGION>"
+            http:
+              noEscape: true
+            local: {}
+```
+
+`genestack.storage.internal.location` is required. Build it from your 1.65 values: `s3://`, the bucket that
+`frontend.aws.bucket` named, then `/` and `frontend.aws.pathInBucket` if you set one, such as `s3://main` for a MinIO
+bucket named `main`. `s3://` is the only scheme the storage service accepts. It does not start when the location is
+missing, malformed or of another scheme, or when `genestack.storage.storages.s3` has neither an entry named after its
+bucket nor `"[*]"`.
+
+The storage service's health check reads the object `<location>/.health/storage-service`, and writes it when it is
+missing. So the credentials of the storage that covers the location's bucket need `s3:GetObject` and `s3:PutObject`
+on that object, and `s3:ListBucket` on the bucket. The check fails when the store refuses one of these calls or does
+not answer within 2 s. The storage service then logs `Internal storage unreachable: cannot read or write <object>`,
+and its Pod is not ready. A storage, core or applications container that starts meanwhile fails its startup probe.
+Kubernetes restarts it once the probe's failures run out: 15 for storage, 180 for core and 60 for applications, 10 s
+apart.
+
+### The upgrade moves file links to the storage service
+
+ODM 1.66 refers to files by the storage service's ids, where 1.65 and earlier stored links. After every start, core
+moves those links to the storage service in the background, and reports ready at once. A fresh installation has no
+links to move.
+
+Core lists the links in `genestack.url:data`, `genestack:metadata$Source` and `genestack.url:annotations`, and the
+`s3://` URLs in `genestack.location:*`, in table `genestack.FileLinkMigration`, one row per distinct value. It then
+registers each link with the storage service and replaces it with the file's id:
+
+- ODM's own files are copied to `<file id>/<file name>` in `genestack.storage.internal.location`, as new internal
+  files. The originals stay.
+- Every other link becomes an external file, read where it is through the storage that covers its bucket or host,
+  as an import by link makes it.
+- A link whose file is gone becomes a file with availability `MISSING`, and one whose read is refused or fails
+  becomes `UNREACHABLE`. For ODM's own files, a refused or failed read fails the link instead.
+- A `raw:`, `storage:` or `localfile:` link stays as it is.
+
+ODM's own files are the `s3://` links inside the location, and the `s3://` links that an object marked
+`File copy stored` or `genestack.managed:data` holds in `genestack.url:data` or `genestack:metadata$Source`. 1.62 to
+1.65 marked their uploads `File copy stored`, and 1.62 marked every attached file `genestack.managed:data`, the
+uploads of 1.54 to 1.61 included. The migration renames `genestack.managed:data` to `File copy stored`, so core's
+garbage collector deletes a copy with its marked object, as it deletes a 1.66 upload. Neither the upgrade nor the
+garbage collector deletes an original: a later release does (BIA-301).
+
+The upgrade copies the files already inside the location too, and the copies lengthen the migration. The storage
+service runs at most 4 copies at once, set by
+`storage.files."/app/config/application.yaml".genestack.storage.rclone.maxCopies`. Attachment imports from a link
+share these slots, so they wait while the migration copies. One that gets no slot within 20 minutes fails with
+`No progress on file copying`: restart it once the migration is done. Raising the number needs more memory for
+rclone, `storage.rclone.resources.limits.memory`, default `1536Mi`. A copy fails after 1 hour, its wait for a copy
+slot included, so a file whose copy takes longer never moves.
+
+Until core has tried every link once:
+
+- Core starts no task. The tasks queued at the upgrade and those users start meanwhile stay queued.
+- Core's garbage collector skips its passes.
+- A file whose link has not moved yet may fail to read: an attached file fails to load, and creating an
+  initialization task for it can fail.
+
+`GET /frontend/endpoint/actuator/filelinkmigration` shows the progress, without login:
+
+| Field | Value |
+| --- | --- |
+| `state` | `NOT_STARTED` until the migration starts, `RENAMING` while core renames `genestack.managed:data`, `SCANNING` while it lists the links, `MIGRATING` while it moves them, then `DONE` |
+| `scannedObjectId`, `maxObjectId` | The objectId the rename or the scan reached, and the last one it reads |
+| `rows` | The links this run moves. 0 while core renames or scans |
+| `migrated` | The links moved, those whose file is `MISSING` or `UNREACHABLE` included |
+| `failed` | The links that failed. They keep their old value, and their rows stay in `genestack.FileLinkMigration` |
+| `kept` | The links that stay as they are, such as `raw:` links |
+| `startedAt`, `finishedAt` | When this run started, and when it was done |
+| `error` | `waiting for the storage service since <instant>`, or the last failure of a run as `<class>: <message>`, such as `SQLException: Lock wait timeout exceeded`. A failed link never shows here |
+
+The counts are per run. A run that stops on an error starts again 60 s later, where the last one stopped, and counts
+from 0.
+
+At start, core logs `Core holds its queued tasks and its garbage collector until the file links stored before ODM
+1.66 are moved: GET /frontend/endpoint/actuator/filelinkmigration shows the progress`. It logs one WARN line per
+failed link and, when done, a summary starting `File links stored before ODM 1.66:` with the endpoint's counts.
+
+A `MISSING` or `UNREACHABLE` file has size -1 and stays unreadable until the storage service's scheduled availability
+check reads it and marks it `AVAILABLE`. Two chart keys set the check:
+
+- `storage.files."/app/config/application.yaml".genestack.storage.availabilityCheck.cron`: a Spring cron
+  expression. Default `0 0 2 * * *`, daily at 02:00.
+- `storage.files."/app/config/application.yaml".genestack.storage.availabilityCheck.batchSize`: how many files,
+  internal and external, one run reads, the least recently checked first. Default `1000`.
+
+Before the upgrade:
+
+- Make `genestack.storage.storages` cover every bucket the old links name, with credentials that can read it. An
+  `"[*]"` entry covers every bucket that has no entry of its own. Keep the old buckets' credentials after the upgrade:
+  external files read their originals there.
+- Old `file://` links must lie under `genestack.storage.local-roots`, `/local_data` by default.
+- Old `ftp://` links need no entry, but the storage service's Pod must reach their servers, see
+  [`ftp://` links are read as `anonymous`](#ftp-links-are-read-as-anonymous).
+- Give the internal location room for a second copy of ODM's own files.
+
+After the upgrade:
+
+1. Watch the migration until `state` is `DONE`. `error` shows what it waits for or what failed last:
+
+    ```shell
+    curl https://<odm-host>/frontend/endpoint/actuator/filelinkmigration
+    ```
+
+2. List the links that failed, the rows left once `state` is `DONE`:
+
+    ```sql
+    SELECT value, error, attempts, objects FROM genestack.FileLinkMigration;
+    ```
+
+    `error` holds the cause, such as
+    `FAILED_PRECONDITION No storage covers bucket <bucket>: genestack.storage.storages names none for it`.
+
+3. Fix the cause, such as a missing storage, then restart core. Each start of core retries the rows left in the
+    background, and holds no task meanwhile:
+
+    ```shell
+    kubectl rollout restart -n <namespace> deployment/<release>-odm-core
+    ```
+
+4. List the files that moved without their file, in the storage service's database, `storage`. External files:
+
+    ```sql
+    SELECT link, availability, checked_at FROM external_file WHERE availability IN ('MISSING', 'UNREACHABLE');
+    ```
+
+    Internal files:
+
+    ```sql
+    SELECT CONCAT(i.file_id, '/', i.name) AS path, l.legacy_link, l.migrated, i.availability, i.checked_at
+    FROM internal_file i LEFT JOIN legacy_internal_file l ON l.file_id = i.file_id
+    WHERE i.availability IN ('MISSING', 'UNREACHABLE');
+    ```
+
+    `path` is the file's object, relative to `genestack.storage.internal.location`. `legacy_link` holds the 1.65
+    link, and `migrated` is `FALSE` when its object was gone. Put the object at `path`, or fix a storage's
+    credentials in `genestack.storage.storages` and restart the storage service. The next scheduled check that reads
+    the file marks it `AVAILABLE`.
+
+`PUT /api/v1/jobs/{jobExecId}/restart` now restarts an attachment import. For a job started before 1.66 it answers
+409 with hint A0010: start a new import instead.
+
+### The storage service is a native image
+
+The storage service's image, `genestack/storage`, runs a GraalVM native binary in place of a JVM. The chart requests
+128Mi of memory for its `storage` container and limits it to 384Mi. The heap's default maximum is 80% of the
+container's memory, and direct memory may grow as large. The binary exits at its first heap `OutOfMemoryError`, and
+Kubernetes restarts it. Unlike ODM's JVM services:
+
+- `storage.envVars` takes no `JAVA_OPTS`, `JAVA_ARGS`, `JAVA_HEAP_DEPENDS_ON_RAM`, `JAVA_DEBUG_*` or `JAVA_JMX_*`.
+- `storage.service` has no `debug` or `jmx` key, and the Pod opens no debug or JMX port.
+- The actuator's metrics include no JVM garbage collection metrics.
+- A setting that turns a Spring bean on or off, such as `spring.flyway.enabled` in `storage.files`, has no effect.
+- A failure at start prints plain text to the log, in place of one JSON line.
+
+### Each file in ODM's bucket gets a folder of its own
+
+The storage service writes every file it puts into ODM's bucket, uploads and imported copies alike, at
+`<file id>/<file name>` under `genestack.storage.internal.location`, and records only the file's name. `<file id>` is
+the storage service's id of the file, so no write replaces a file. To move ODM's internal storage to another bucket
+or prefix, copy its objects there, change the location and restart the storage service. The database needs no
+change.
+
+An attachment import, `POST /api/v1/jobs/import/file` or `POST /api/v1/jobs/import/file/multipart`, of a name the
+study already has answers 409 "A file with this name is already attached to the study." A UI upload of such a name
+adds a version, or replaces the attached file when versioning is off.
+
+### `file://` links must lie under `/local_data`
+
+A `file://` link must now lie under one of the directories in `genestack.storage.local-roots` of the storage
+service's configuration, `/local_data` by default. The chart mounts `externalVolumes` at `/local_data`. The storage
+service also refuses a link with a `..` segment, and a path that goes through or to a symbolic link, even one that
+points inside a root. Replace symbolic links on the volume with the files or directories they point to.
+
+### `s3://` links into ODM's internal location are refused
+
+The storage service refuses every `s3://` link inside `genestack.storage.internal.location`, where only uploads,
+copies and the upgrade put files. An import by link, an export, a download task and a metadata replace fail on such a
+link, a 1.65 link included. So a file whose link fails to move keeps its 1.65 link, and its exports and download
+tasks fail until a later start of core moves it. To import an object another tool put inside the location, copy it to
+another bucket and import it from there. The rule does not cover `http(s)://` links, such as those of a public
+bucket: such a link becomes an external file with an id of its own.
+
+### `http(s)://` links to loopback and link-local hosts are refused
+
+The storage service refuses an `http(s)://` link whose host is `localhost`, or is or resolves to a loopback,
+link-local, any-local or multicast address, such as `127.0.0.1`, `::1` or `169.254.169.254`. It checks the host on
+every call, so a file whose host name later resolves to such an address fails too. Serve such files from a host with
+a routable address.
+
+### `ftp://` links are read as `anonymous`
+
+The storage service reads `ftp://host[:port]/path` links, as it reads `http(s)://` links, and logs in as
+`anonymous`. FTP needs no entry in `genestack.storage.storages`. The storage service refuses a link with user info,
+any `@` before the host, and a link with a query or a fragment: write a `?` or `#` in a name as `%3F` or `%23`. It
+refuses loopback and link-local hosts as for `http(s)://`. A download from an offset sends the FTP command `REST`,
+and fails on a server that does not take it.
+
+The storage service's Pod must open outbound FTP connections: to port 21, or the link's port, and to the server's
+passive-mode data ports. Open them in your firewall or security groups. With `networkPolicy.enabled`, the chart's
+NetworkPolicy `<release>-egress` leaves the storage service out, so it does not limit them.
+
+### Storage errors answer distinct HTTP statuses
+
+Imports, uploads, downloads, reference genome uploads and xrefset creation answer the storage service's errors as
+follows:
+
+| Cause | HTTP status |
+| --- | --- |
+| The file does not exist, or the store refuses to read it | 404. An import adds hint A0003 and creates no job |
+| A malformed link, or one the sections above say the storage service refuses | 400 |
+| No storage in `genestack.storage.storages` covers the link's bucket or host, or the file's storage was removed from it | 400, naming the bucket or host |
+| The name of an uploaded file, or the last segment of an attachment import's link, is empty, contains `/`, is `.` or `..`, has a control character, or exceeds 255 bytes | 400, before any job |
+| The storage service, rclone or the store is unavailable, or the storage service does not answer a call within 120 s. An upload's or a download's transfer has no time limit | 503. An import job that cannot open its file fails with hint A0011 |
+| The store refuses a write, such as an upload to ODM's bucket, or any other error | 500 |
+
+Before 1.66, an import with a link ODM could not read, to a loopback or link-local host, or inside the internal
+location made a job, which failed with A0003 for an unreadable link. These imports now make no job: an unreadable link
+answers 404 with hint A0003, and the other two answer 400. A job that cannot reach the storage now fails with A0011,
+503, where it failed with A0003, 404. `POST /api/v1/reference-genomes` and `POST /api/v1/xrefsets` answered 400 where
+they now answer 404 or 503.
+
+A reference genome's `ftp://` annotation link, such as Ensembl's default, is now read over FTP. 1.65 rewrote it to
+`http://`. When `ftp.ensembl.org` is unavailable, the request answers 503,
+`Reference genome cannot be imported due to ftp.ensembl.org can't be reached`.
+
+### Search matches an internal file by its name
+
+ODM 1.66 stores a storage service file id where 1.65 stored a link, in `genestack.url:data`,
+`genestack:metadata$Source` and `genestack.url:annotations`. API responses show an external file's link or an
+internal file's name. Search finds external files by link, as in 1.65. It indexes an internal file's name as a
+string, in a field and facet of its own under the same key, so a search no longer matches the link of a file in ODM's
+internal storage.
+
 ## Version 1.65
 
 !!! tip ""
