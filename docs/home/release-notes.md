@@ -219,7 +219,8 @@ garbage collector deletes an original: a later release does (BIA-301).
 The upgrade copies the files already inside the location too, and the copies lengthen the migration. The storage
 service runs at most 4 copies at once, set by
 `storage.files."/app/config/application.yaml".genestack.storage.rclone.maxCopies`. Attachment imports from a link
-share these slots, so they wait while the migration copies. Raising the number needs more memory for
+share these slots, so they wait while the migration copies. One that gets no slot within 20 minutes fails with
+`No progress on file copying`: restart it once the migration is done. Raising the number needs more memory for
 rclone, `storage.rclone.resources.limits.memory`, default `1536Mi`. A copy fails after 1 hour, its wait for a copy
 slot included, so a file whose copy takes longer never moves.
 
