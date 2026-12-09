@@ -11,7 +11,7 @@ This page covers what a deployment needs for Harmonise: its settings in the Helm
 
 | Component | Role |
 | --- | --- |
-| `applications` | Serves the Harmonise REST API at `/api/v1/harmonisation`, through `nginx`; starts and deletes the run Pods through the Kubernetes API; serves the run streams over gRPC, on port 9090. |
+| `applications` | Serves the Harmonise REST API at `/api/v1/harmonisation`, which the chart's Ingress routes to it with the rest of `/api`; starts and deletes the run Pods through the Kubernetes API; serves the run streams over gRPC, on port 9090. |
 | Run Pods | One per run, named `harmonisation-run-<run id>` and labelled `genestack.com/kind: harmonisation-run`, in the release namespace beside processors-controller's jobs. Image `genestack/harmonisation`. They mount no ServiceAccount token and drop every Linux capability. Each mounts a volume of its own over `/tmp`, its temporary directory, created and deleted with the Pod. |
 | ClickHouse, database `harmonisation` | The history of every run, kept for good; the LLM providers and their models; each Curator's LLM credentials; and the record of every run's API token, never the token itself. |
 
@@ -45,7 +45,8 @@ Helm merges these values with the chart's own, so set only the keys you change.
 | `grpc.target` | `<fullname>-applications:<grpc.port>` | Where run Pods dial the run streams. |
 | `grpc.reconnect-window` | `15m` | How long a run resumed after a restart of `applications` waits for its Pod to reconnect. See [Restarts of `applications`](#restarts-of-applications). |
 | `clickhouse.url` | `jdbc:clickhouse://<ClickHouse hosts>:8123/harmonisation?createDatabaseIfNotExist=true&clickhouse.jdbc.v1=true` | The run history database. |
-| `clickhouse.username`, `clickhouse.password` | `default`, empty | ClickHouse credentials for the run history. |
+| `clickhouse.username` | `default` | The ClickHouse user `applications` connects to the run history database as. |
+| `clickhouse.password` | `clickhouseDefaultPassword`, in `applications.secretFiles` | The password of ClickHouse's `default` user. See [ClickHouse database `harmonisation`](#clickhouse-database-harmonisation). |
 | `pod.active-deadline-seconds` | `3600` | How long a run Pod may run before Kubernetes stops it. |
 | `pod.memory` | `4Gi` | Memory request and limit of the run container. |
 | `pod.recorded-cases` | `false` | Test only: a folder named `test-rq-...` gets recorded results instead of a real run. Set it only in development environments. Temporary: remove before the release. |
@@ -58,7 +59,7 @@ Helm merges these values with the chart's own, so set only the keys you change.
 | `pod.affinity` | empty | The run Pods' `affinity`, field names in camelCase as in a Pod's spec. |
 | `pod.metadata.labels` | empty | Labels each run Pod and its temporary directory's claim get besides their own. |
 | `pod.metadata.annotations` | empty | Annotations each run Pod gets besides its own. |
-| `odm.url` | `http://<fullname>-nginx:<nginx.service.http.port>` | ODM's API gateway, as run Pods call it. |
+| `odm.url` | `http://<fullname>-applications:<applications.service.http.port>` | ODM's REST API, as run Pods call it. |
 | `s3.bucket` | empty | The bucket a run lists and extracts when the Curator names none, and the one its export writes the package to. Empty: no run can export. |
 | `s3.endpoint` | empty | The S3 endpoint, for S3-compatible storage such as MinIO. Empty for AWS S3. |
 | `s3.region` | empty | The bucket's region. |
@@ -111,6 +112,10 @@ A change to a provider or to credentials writes a new version of its row. A dele
 Include the database in your ClickHouse backups. The backups then hold every Curator's LLM key.
 
 `applications` does not start without `clickhouse.url`, which the chart sets.
+
+`applications` connects to the database as ClickHouse's `default` user (`clickhouse.username`), as its main ClickHouse connection does. The user's password is the chart's `clickhouseDefaultPassword`, empty by default. The chart passes it to `clickhouse.password` in `applications.secretFiles`, which it renders into the Secret `<fullname>-applications-secret-files`, mounted as `/var/lib/genestack/properties/secret.yaml`. `applications` reads `secret.yaml` after `application.yaml`, so the Secret's password replaces one set in `applications.files`: set `clickhouseDefaultPassword` instead.
+
+The chart's own ClickHouse (`altinity.clickhouse.enabled`) gets the password's SHA-256 hash for its `default` user. An external ClickHouse needs the same password on its `default` user. With a wrong password, `applications` does not start.
 
 ### Active deadline
 
@@ -204,7 +209,7 @@ Run Pods connect to:
 | --- | --- |
 | kube-dns, in `kube-system`, port 53 (UDP and TCP) | Name resolution for every destination below. |
 | `applications`, port 9090 (`grpc.target`) | The run stream. |
-| `nginx` (`odm.url`) | ODM's REST API, with the Curator's token. |
+| `applications`, port 8080 (`odm.url`) | ODM's REST API, with the Curator's token. |
 | The S3 endpoint (`s3.endpoint`, or AWS S3's regional endpoint) | The study files, and the package an export writes. |
 | Each LLM provider's base URL, over HTTPS | The LLM calls, with the Curator's API key. |
 
