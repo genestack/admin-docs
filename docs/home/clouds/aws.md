@@ -114,7 +114,7 @@
 
             - Forward the HTTP path patterns of each Service in the table to its target group. An ALB rule holds 5 condition values ([quotas](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html)), and the host header takes 1 of them, so a rule takes at most 4 path patterns. The 10 paths of `odm-mcp` take 3 rules. The 5 paths of `odm-applications` take 2 rules.
 
-            - The actuator of `odm-applications`, at `/frontend/endpoint/actuator`, comes through `/frontend/*`, its health and Prometheus metrics included. So does the proxy of `odm-applications` to the metrics of `odm-core`, `/frontend/endpoint/proxy`. ODM-13998 (actuator paths and compression in `applications`), which lands first, moves the actuator off `/frontend` and removes the proxy. Any host that reaches port 8080 of the pod's IP address in the VPC reaches all of the actuator, `/frontend/endpoint/actuator/prometheus` among it.
+            - No path pattern in the table matches `/actuator`, where `odm-applications` serves its health and Prometheus metrics, so the ALB does not route it. Any host that reaches port 8080 of the pod's IP address in the VPC reaches all of the actuator, `/actuator/prometheus` among it.
 
             - Every other path gets the default action of the listener, such as a fixed `404` response.
 
