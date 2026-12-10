@@ -1,6 +1,6 @@
 # Harmonise deployment
 
-Harmonise lets Curators prepare the raw files of a study for ODM with the help of a large language model (LLM). Each Harmonise run is a Pod that the `applications` service starts through the Kubernetes API, in the release namespace, and steers over a gRPC stream. The run Pod reads the study's files from S3 through ODM's storage service, imports the harmonised study through ODM's REST API with a token of the Curator who started it, and calls the LLM provider the Curator chose, with the Curator's own API key.
+Harmonise lets Curators prepare the raw files of a study for ODM with the help of a large language model (LLM). Each Harmonise run is a Pod that the `applications` service starts through the Kubernetes API, in the release namespace, and steers over a gRPC stream. The run Pod reads the study's files from S3 through ODM's storage service, keeps a copy of them and of the harmonised files in ODM's internal storage, imports the harmonised study through ODM's REST API with a token of the Curator who started it, and calls the LLM provider the Curator chose, with the Curator's own API key.
 
 This page covers what a deployment needs for Harmonise: its settings in the Helm chart, the Kubernetes permissions, and the network access of the run Pods.
 
@@ -13,8 +13,8 @@ This page covers what a deployment needs for Harmonise: its settings in the Helm
 | --- | --- |
 | `applications` | Serves the Harmonise REST API at `/api/v1/harmonisation`, which the chart's Ingress routes to it with the rest of `/api`; starts and deletes the run Pods through the Kubernetes API; serves the run streams over gRPC, on port 9090. |
 | Run Pods | One per run, named `harmonisation-run-<run id>` and labelled `genestack.com/kind: harmonisation-run`, in the release namespace beside processors-controller's jobs. Image `genestack/harmonisation`. They mount no ServiceAccount token and drop every Linux capability. Each mounts a volume of its own over `/tmp`, its temporary directory, created and deleted with the Pod. |
-| Storage service | Lists and reads the buckets the runs read, for the run Pods, which call its gRPC API on port 9090. Run Pods hold no storage credentials. |
-| ClickHouse, database `harmonisation` | The history of every run, kept for good; the LLM providers and their models; each Curator's LLM credentials; and the record of every run's API token, never the token itself. |
+| Storage service | Lists and reads the buckets the runs read, for the run Pods, which call its gRPC API on port 9090, and stores the files the runs keep in ODM's internal storage. Run Pods hold no storage credentials. |
+| ClickHouse, database `harmonisation` | The history of every run, kept for good, with the ids of the files it stored; the LLM providers and their models; each Curator's LLM credentials; and the record of every run's API token, never the token itself. |
 
 The LLM providers and models Curators choose from are data in ODM, not chart values: users with the Harmonisation Administrator permission manage them in the ODM user interface. Every instance starts with two, Anthropic (`https://api.anthropic.com`) and OpenAI (`https://api.openai.com`).
 
@@ -85,9 +85,16 @@ A run reads a bucket only if a storage under `genestack.storage.storages.s3` cov
 
 The storage service leaves the files of its internal location, `genestack.storage.internal.location`, out of every listing, and refuses to read a link inside it. So a run reads the internal location's bucket only outside the location's prefix, and nothing of a bucket that is the internal location as a whole, `s3://<bucket>`.
 
-Runs write no file to a bucket. An export uploads the harmonised study's `study.tsv` and `samples.tsv` to ODM's multipart imports, as the Curator who started the run, and ODM keeps them in its internal storage, as it keeps every upload. An `upload-to-odm` step imports the files of a listing by their `s3://` links, and ODM reads them through the storage service, as for any import by link.
+Runs write no file to the buckets they read. A run Pod writes files only into ODM's internal storage, `genestack.storage.internal.location`, through the storage service, so that the Curator can download them once the Pod is gone:
 
-The storage service authenticates no caller. Any Pod that reaches its port 9090, a run Pod and the code a model writes in it included, can list and read every bucket its storages cover, and read or delete ODM's own files by their ids. With `networkPolicy.enabled: true`, the chart's ingress policy admits the Pods of the release namespace, run Pods included, and those of the `monitoring` and `clickhouse-operator` namespaces. With it `false`, the default, any Pod in the cluster can reach the port. Limit each storage's credentials to the buckets ODM needs.
+- **Input files.** Before an extraction reads a folder, the run Pod uploads every file of it. It does so once per run and folder: another extraction of the folder in the same run names the same files, and a new run stores them again.
+- **Harmonised files.** Once a transformation has its result, with errors or not, the run Pod uploads every file of the package it wrote: `study.tsv`, `samples.tsv`, `libraries.tsv` and `preparations.tsv` when the study needs them, and a data and a metadata file per measurement. Each transformation stores its own package. A transformation that fails before its result stores nothing; one that fails later lists the files it stored.
+
+Each upload is a new file of the storage service, at `<file id>/<file name>` under the internal location. `applications` keeps the files' ids in the run's history in ClickHouse. ODM never deletes these files, also once the run is over: the internal location grows with every run, by the size of each folder a run reads and of each package it writes. Give it room for them.
+
+An export uploads the harmonised study's `study.tsv` and `samples.tsv` to ODM's multipart imports, as the Curator who started the run, and ODM keeps them in its internal storage, as it keeps every upload. So each export stores these two files a second time, beside the transformation's copies. An `upload-to-odm` step imports the files of a listing by their `s3://` links, and ODM reads them through the storage service, as for any import by link.
+
+The storage service authenticates no caller. Any Pod that reaches its port 9090, a run Pod and the code a model writes in it included, can list and read every bucket its storages cover, read or delete ODM's own files by their ids, and upload new ones into the internal location. With `networkPolicy.enabled: true`, the chart's ingress policy admits the Pods of the release namespace, run Pods included, and those of the `monitoring` and `clickhouse-operator` namespaces. With it `false`, the default, any Pod in the cluster can reach the port. Limit each storage's credentials to the buckets ODM needs.
 
 ### ClickHouse database `harmonisation`
 
@@ -114,7 +121,7 @@ A run stays open until its Curator finishes it. `pod.active-deadline-seconds` (o
 
 ### Temporary directory
 
-Each run Pod gets a temporary directory for its intermediate results: a volume of its own, mounted over `/tmp`, which the pipeline finds in its `TEMPORARY_DIRECTORY` environment variable. It is a [generic ephemeral volume](https://kubernetes.io/docs/concepts/storage/ephemeral-volumes/#generic-ephemeral-volumes): Kubernetes creates its PersistentVolumeClaim, `harmonisation-run-<run id>-tmp`, with the run Pod's labels, those of `pod.metadata.labels` included, when the Pod is created, and deletes it with the Pod. So a run's files go with its Pod, and the claim needs no permission beyond the shared Role: Kubernetes creates it, not `applications`.
+Each run Pod gets a temporary directory for its intermediate results: a volume of its own, mounted over `/tmp`, which the pipeline finds in its `TEMPORARY_DIRECTORY` environment variable. It is a [generic ephemeral volume](https://kubernetes.io/docs/concepts/storage/ephemeral-volumes/#generic-ephemeral-volumes): Kubernetes creates its PersistentVolumeClaim, `harmonisation-run-<run id>-tmp`, with the run Pod's labels, those of `pod.metadata.labels` included, when the Pod is created, and deletes it with the Pod. So the files in it go with the Pod, and the claim needs no permission beyond the shared Role: Kubernetes creates it, not `applications`. The copies a run keeps in ODM's internal storage stay (see [Storage for run Pods](#storage-for-run-pods)).
 
 The volume holds `pod.temporary-directory.size`, 10Gi by default. A step that fills it fails, with an error that starts `No space left` and says how much the directory holds, and the run stays open for the Curator's next step. Raise the size if your Curators' runs need more.
 
@@ -201,7 +208,7 @@ Run Pods connect to:
 | kube-dns, in `kube-system`, port 53 (UDP and TCP) | Name resolution for every destination below. |
 | `applications`, port 9090 (`grpc.target`) | The run stream. |
 | `applications`, port 8080 (`odm.url`) | ODM's REST API, with the Curator's token. |
-| The storage service, `<fullname>-storage-headless`, port 9090 | The study files. The Service is headless: its name resolves to the storage service's Pods, which run Pods connect to directly. |
+| The storage service, `<fullname>-storage-headless`, port 9090 | The study files, and the files the run keeps in ODM's internal storage. The Service is headless: its name resolves to the storage service's Pods, which run Pods connect to directly. |
 | Each LLM provider's base URL, over HTTPS | The LLM calls, with the Curator's API key. |
 
 The chart's NetworkPolicies select Pods by `app.kubernetes.io/instance`, which run Pods do not carry unless `pod.metadata.labels` adds it, so the chart does not restrict their egress. If your cluster does (a default-deny NetworkPolicy, an egress firewall), allow traffic from Pods labelled `genestack.com/kind: harmonisation-run` to these destinations.
@@ -216,7 +223,7 @@ These requests leave your network. Offer only providers your organisation accept
 
 - **LLM keys are stored in plaintext** in ClickHouse, in `harmonisation.UserLlmCredentials`. Anyone who can read the database or its backups can read every Curator's key. Deleting or replacing credentials writes a new version of the row, without the old key. Earlier versions keep that key until ClickHouse merges the rows, in the background, at a time it chooses. ODM never returns a key through its API or user interface.
 - **The run stream is not authenticated or encrypted.** A Pod that reaches port 9090 and names the id of a run started since `applications` last restarted gets the run's token, which acts as its Curator in ODM, and the Curator's LLM key. With `networkPolicy.enabled: false`, the chart's default, any Pod in the cluster can reach the port. See [gRPC port 9090](#grpc-port-9090).
-- **The storage service authenticates no caller.** A run Pod, and the code a model writes in it, can list and read every bucket the storage service's storages cover, and read or delete ODM's own files by their ids, as any Pod that reaches the storage service can. See [Storage for run Pods](#storage-for-run-pods).
+- **The storage service authenticates no caller.** A run Pod, and the code a model writes in it, can list and read every bucket the storage service's storages cover, read or delete ODM's own files by their ids, and upload new ones, as any Pod that reaches the storage service can. See [Storage for run Pods](#storage-for-run-pods).
 
 ## Troubleshooting
 
@@ -237,4 +244,5 @@ kubectl -n <namespace> logs harmonisation-run-<run id>
 - **The Harmonise API answers 503:** `applications` cannot reach the Kubernetes API or ClickHouse; check its log.
 - **A run's LLM check fails with `LLM_UNREACHABLE`:** the run Pod cannot reach the provider (see [Egress to the LLM providers](#egress-to-the-llm-providers)).
 - **A run cannot list files:** no storage of the storage service covers the bucket, its credentials lack `s3:ListBucket` on it, the folder is inside the storage service's internal location, or the run Pod cannot reach the storage service on port 9090 (see [Storage for run Pods](#storage-for-run-pods)).
+- **An extraction or a transformation fails with `Failed to store the input file <path> in ODM's storage: …` or `Failed to store the Package file <path> in ODM's storage: …`:** the run Pod could not upload that file into the internal location. The message ends with the storage service's error. Check that the run Pod reaches the storage service on port 9090, and that the credentials of the storage that covers the internal location's bucket allow `s3:PutObject` there (see [Storage for run Pods](#storage-for-run-pods) and [Problems with S3](../troubleshooting/aws-s3.md)). The storage service's log says why it failed.
 - **A step fails with `No space left`:** the run's temporary directory is full. Raise `pod.temporary-directory.size` (see [Temporary directory](#temporary-directory)).
