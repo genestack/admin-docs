@@ -5,7 +5,7 @@ Harmonise lets Curators prepare the raw files of a study for ODM with the help o
 This page covers what a deployment needs for Harmonise: its settings in the Helm chart, the Kubernetes permissions, and the network access of the run Pods.
 
 !!! note
-    Harmonise is always on: there is no flag to enable it. Its settings have defaults in the chart, and only the bucket the runs read by default has to be set for your infrastructure, with the StorageClass of their temporary directory where the cluster's default does not fit (see [Temporary directory](#temporary-directory)).
+    Harmonise is always on: there is no flag to enable it. Its settings have defaults in the chart. Set the StorageClass of the runs' temporary directory where the cluster's default does not fit (see [Temporary directory](#temporary-directory)). Curators name the bucket of each run, and the storage service needs a storage that covers it (see [Storage for run Pods](#storage-for-run-pods)).
 
 ## Components
 
@@ -28,7 +28,9 @@ applications:
     "/var/lib/genestack/properties/application.yaml":
       frontend:
         harmonisation:
-          bucket: "<bucket>"
+          pod:
+            temporary-directory:
+              storage-class: "<storage class>"
 ```
 
 Helm merges these values with the chart's own, so set only the keys you change.
@@ -57,7 +59,6 @@ Helm merges these values with the chart's own, so set only the keys you change.
 | `pod.metadata.labels` | empty | Labels each run Pod and its temporary directory's claim get besides their own. |
 | `pod.metadata.annotations` | empty | Annotations each run Pod gets besides its own. |
 | `odm.url` | `http://<fullname>-applications:<applications.service.http.port>` | ODM's REST API, as run Pods call it. |
-| `bucket` | empty | The bucket a run lists and extracts when the Curator names none. Empty: a request that names no bucket is refused with `400 Bad Request`. See [Storage for run Pods](#storage-for-run-pods). |
 
 `<fullname>` is the chart's full name: `fullnameOverride` if set, otherwise the release name if it contains `odm`, otherwise `<release>-odm`.
 
@@ -78,7 +79,7 @@ The stream is neither authenticated nor encrypted: a run Pod identifies itself o
 
 ### Storage for run Pods
 
-Runs read study files from S3, or from S3-compatible storage, through ODM's storage service. The Curator names the bucket and path to read, `bucket` by default. The run Pod lists the folder through the storage service, then has it register and read each file the run reads. Run Pods hold no storage credentials, and `applications` sends them none: the storage service reads every bucket with the credentials of its own storages, `genestack.storage.storages` in `storage.secretFiles`. Each run Pod gets the storage service's gRPC address in its `STORAGE_TARGET` environment variable: the address `applications` calls it on, `<fullname>-storage-headless:9090` with the chart's defaults.
+Runs read study files from S3, or from S3-compatible storage, through ODM's storage service. The Curator names the bucket and the folder when starting a run, and a later listing or extraction can name another bucket. The chart sets no bucket for the runs. The run Pod lists the folder through the storage service, then has it register and read each file the run reads. Run Pods hold no storage credentials, and `applications` sends them none: the storage service reads every bucket with the credentials of its own storages, `genestack.storage.storages` in `storage.secretFiles`. Each run Pod gets the storage service's gRPC address in its `STORAGE_TARGET` environment variable: the address `applications` calls it on, `<fullname>-storage-headless:9090` with the chart's defaults.
 
 A run reads a bucket only if a storage under `genestack.storage.storages.s3` covers it: one named after the bucket, or `"[*]"` for every bucket without its own (see [Problems with S3](../troubleshooting/aws-s3.md)). Allow that storage's credentials to list the bucket (`s3:ListBucket`) and read its files (`s3:GetObject`). On a bucket encrypted with SSE-KMS under a customer-managed KMS key, they also need `kms:Decrypt` on that KMS key (see [Cross-account S3 access](../clouds/aws.md#cross-account-s3-access)).
 
