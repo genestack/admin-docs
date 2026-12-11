@@ -4,3 +4,4 @@
 - For notifications and secure tokens distribution SMTP service is required.
 - For SSO (Single Sign-On) functionality an Identity Provider is required.
 - For Harmonise, its run Pods need outbound HTTPS from the cluster to the LLM providers Curators use: by default `api.anthropic.com` and `api.openai.com`, and the base URL of any provider added in ODM. See [Harmonise deployment](../harmonise/deployment.md#egress-to-the-llm-providers).
+- For Harmonise, runs read study files through ODM's storage service, from the S3 buckets its storages cover, with those storages' credentials. Run Pods need no S3 endpoint or credentials of their own. See [Harmonise deployment](../harmonise/deployment.md#storage-for-run-pods).
