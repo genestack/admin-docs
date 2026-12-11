@@ -13,7 +13,7 @@ This page covers what a deployment needs for Harmonise: its settings in the Helm
 | --- | --- |
 | `applications` | Serves the Harmonise REST API at `/api/v1/harmonisation`, which the chart's Ingress routes to it with the rest of `/api`; starts and deletes the run Pods through the Kubernetes API; serves the run streams over gRPC, on port 9090. |
 | Run Pods | One per run, named `harmonisation-run-<run id>` and labelled `genestack.com/kind: harmonisation-run`, in the release namespace beside processors-controller's jobs. Image `genestack/harmonisation`. They mount no ServiceAccount token and drop every Linux capability. Each mounts a volume of its own over `/tmp`, its temporary directory, created and deleted with the Pod. |
-| Storage service | Lists and reads the buckets the runs read, for the run Pods, which call its gRPC API on port 9090, and stores the files the runs keep in ODM's internal storage. Run Pods hold no storage credentials. |
+| Storage service | Lists and reads the buckets the runs read, for the run Pods, which call its gRPC API on port 9090, and stores the files the runs keep in ODM's internal storage. |
 | ClickHouse, database `harmonisation` | The history of every run, kept for good, with the ids of the files it stored; the LLM providers and their models; each Curator's LLM credentials; and the record of every run's API token, never the token itself. |
 
 The LLM providers and models Curators choose from are data in ODM, not chart values: users with the Harmonisation Administrator permission manage them in the ODM user interface. Every instance starts with two, Anthropic (`https://api.anthropic.com`) and OpenAI (`https://api.openai.com`).
@@ -88,13 +88,13 @@ The storage service leaves the files of its internal location, `genestack.storag
 Runs write no file to the buckets they read. A run Pod writes files only into ODM's internal storage, `genestack.storage.internal.location`, through the storage service, so that the Curator can download them once the Pod is gone:
 
 - **Input files.** Before an extraction reads a folder, the run Pod uploads every file of it. It does so once per run and folder: another extraction of the folder in the same run names the same files, and a new run stores them again.
-- **Harmonised files.** Once a transformation has its result, with errors or not, the run Pod uploads every file of the package it wrote: `study.tsv`, `samples.tsv`, `libraries.tsv` and `preparations.tsv` when the study needs them, and a data and a metadata file per measurement. Each transformation stores its own package. A transformation that fails before its result stores nothing; one that fails later lists the files it stored.
+- **Harmonised files.** Once a transformation has its result, with errors or not, the run Pod uploads every file of the package it wrote. Each transformation stores its own package. A transformation that fails before its result stores nothing; one that fails later lists the files it stored.
 
 Each upload is a new file of the storage service, at `<file id>/<file name>` under the internal location. `applications` keeps the files' ids in the run's history in ClickHouse. The Harmonise REST API returns none of these ids: it numbers each run's files 1, 2, 3, …, and serves each file by its number. ODM never deletes these files, also once the run is over: the internal location grows with every run, by the size of each folder a run reads and of each package it writes. Give it room for them.
 
 An export uploads the harmonised study's `study.tsv` and `samples.tsv` to ODM's multipart imports, as the Curator who started the run, and ODM keeps them in its internal storage, as it keeps every upload. So each export stores these two files a second time, beside the transformation's copies. An `upload-to-odm` step imports the files of a listing by their `s3://` links, and ODM reads them through the storage service, as for any import by link.
 
-The storage service authenticates no caller. Any Pod that reaches its port 9090, a run Pod and the code a model writes in it included, can list and read every bucket its storages cover, read or delete ODM's own files by their ids, and upload new ones into the internal location. With `networkPolicy.enabled: true`, the chart's ingress policy admits the Pods of the release namespace, run Pods included, and those of the `monitoring` and `clickhouse-operator` namespaces. With it `false`, the default, any Pod in the cluster can reach the port. Limit each storage's credentials to the buckets ODM needs.
+See [Security notes](#security-notes) for which Pods can call the storage service.
 
 ### ClickHouse database `harmonisation`
 
@@ -223,7 +223,7 @@ These requests leave your network. Offer only providers your organisation accept
 
 - **LLM keys are stored in plaintext** in ClickHouse, in `harmonisation.UserLlmCredentials`. Anyone who can read the database or its backups can read every Curator's key. Deleting or replacing credentials writes a new version of the row, without the old key. Earlier versions keep that key until ClickHouse merges the rows, in the background, at a time it chooses. ODM never returns a key through its API or user interface.
 - **The run stream is not authenticated or encrypted.** A Pod that reaches port 9090 and names the id of a run started since `applications` last restarted gets the run's token, which acts as its Curator in ODM, and the Curator's LLM key. With `networkPolicy.enabled: false`, the chart's default, any Pod in the cluster can reach the port. See [gRPC port 9090](#grpc-port-9090).
-- **The storage service authenticates no caller.** A run Pod, and the code a model writes in it, can list and read every bucket the storage service's storages cover, read or delete ODM's own files by their ids, and upload new ones, as any Pod that reaches the storage service can. See [Storage for run Pods](#storage-for-run-pods).
+- **The storage service authenticates no caller.** A run Pod, and the code a model writes in it, can list and read every bucket the storage service's storages cover, read or delete ODM's own files by their ids, and upload new ones into the internal location, as any Pod that reaches the storage service's port 9090 can. With `networkPolicy.enabled: true`, the chart's ingress policy admits the Pods of the release namespace, run Pods included, and those of the `monitoring` and `clickhouse-operator` namespaces. With it `false`, the default, any Pod in the cluster can reach the port. Limit each storage's credentials to the buckets ODM needs (see [Storage for run Pods](#storage-for-run-pods)).
 
 ## Troubleshooting
 
