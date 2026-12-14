@@ -46,7 +46,7 @@ Helm merges these values with the chart's own, so set only the keys you change.
 | `clickhouse.url` | `jdbc:clickhouse://<ClickHouse hosts>:8123/harmonisation?createDatabaseIfNotExist=true&clickhouse.jdbc.v1=true` | The run history database. |
 | `clickhouse.username` | `default` | The ClickHouse user `applications` connects to the run history database as. |
 | `clickhouse.password` | `clickhouseDefaultPassword`, in `applications.secretFiles` | The password of ClickHouse's `default` user. See [ClickHouse database `harmonisation`](#clickhouse-database-harmonisation). |
-| `pod.active-deadline-seconds` | `3600` | How long a run Pod may run before Kubernetes stops it. |
+| `pod.active-deadline-seconds` | `604800` (7 days) | How long a run Pod may run before Kubernetes stops it. |
 | `pod.memory` | `4Gi` | Memory request and limit of the run container. |
 | `pod.recorded-cases` | `false` | Test only: a folder named `test-rq-...` gets recorded results instead of a real run. Set it only in development environments. Temporary: remove before the release. |
 | `pod.image-pull-policy` | `IfNotPresent` | Pull policy of the run container. |
@@ -117,7 +117,7 @@ The chart's own ClickHouse (`altinity.clickhouse.enabled`) gets the password's S
 
 ### Active deadline
 
-A run stays open until its Curator finishes it. `pod.active-deadline-seconds` (one hour by default) bounds it: Kubernetes stops a run Pod still running after that long, and the run is `FAILED`. It also ends a step that never does. Raise it if your Curators' runs need longer.
+A run stays open until its Curator finishes it. `pod.active-deadline-seconds` (7 days by default, waiting time included) bounds it: Kubernetes stops a run Pod still running after that long, and the run is `FAILED`. It also ends a step that never does. Raise it if your Curators' runs need longer.
 
 ### Temporary directory
 
@@ -163,7 +163,7 @@ To share the transformation jobs' nodes instead, set `pod.node-selector` to thei
 
 The values are Kubernetes' own YAML, with one exception for map keys. A key holding a character other than a letter, a digit, `-` or `.` goes in brackets, quoted: `"[karpenter.sh/nodepool]": "harmonisation"`. Spring, which reads `application.yaml`, drops such characters from a bare key, with no error. So `karpenter.sh/nodepool` becomes `karpenter.shnodepool`, which no node has. Keys with dots only, such as `worker.node`, need no brackets. The rule covers map keys only: the `key` of a toleration or of a `matchExpressions` entry is a value, written as is.
 
-The run's own labels, `genestack.com/kind`, `genestack.com/harmonisation-run-id` and `app.kubernetes.io/managed-by`, and its annotation `genestack.com/harmonisation-started-by` take precedence over configured ones of the same name. `applications` finds its run Pods, and who started each, by them.
+The run's own labels, `genestack.com/kind`, `genestack.com/harmonisation-run-id` and `app.kubernetes.io/managed-by`, and its annotation `genestack.com/harmonisation-started-by` take precedence over configured ones of the same name. `applications` finds its run Pods by the labels, and the annotation tells whoever reads a Pod who started its run.
 
 A node group in fewer zones than the cluster needs a temporary directory StorageClass with `volumeBindingMode: WaitForFirstConsumer` (see [Temporary directory](#temporary-directory)). With `Immediate`, the volume can be created in a zone with no node of the group, and the run stays `PENDING`.
 
