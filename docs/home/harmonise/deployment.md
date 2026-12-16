@@ -14,7 +14,8 @@ This page covers what a deployment needs for Harmonise: its settings in the Helm
 | `applications` | Serves the Harmonise REST API at `/api/v1/harmonisation`, which the chart's Ingress routes to it with the rest of `/api`; starts and deletes the run Pods through the Kubernetes API; calls each run Pod over gRPC, on the Pod's port 9090, to start the run's steps and read what it reported. |
 | Run Pods | One per run, named `harmonisation-run-<run id>` and labelled `genestack.com/kind: harmonisation-run`, in the release namespace beside processors-controller's jobs. Image `genestack/harmonisation`. They mount no ServiceAccount token and drop every Linux capability. Each mounts a volume of its own over `/tmp`, its temporary directory, created and deleted with the Pod, and serves gRPC on port 9090 to `applications` alone. |
 | Storage service | Lists and reads the buckets the runs read, for the run Pods, which call its gRPC API on port 9090, and stores the files the runs keep in ODM's internal storage. |
-| ClickHouse, database `harmonisation` | The history of every run, kept for good, with the ids of the files it stored; the LLM providers and their models; each Curator's LLM credentials; and the record of every API token of a run, never the token itself. |
+| ClickHouse, database `harmonisation` | The history of every run, kept for good, with the ids of the files it stored. |
+| MySQL, database `genestack_applications` | The LLM providers and their models; each Curator's LLM credentials; and the record of every API token of a run, never the token itself. |
 
 The LLM providers and models Curators choose from are data in ODM, not chart values: users with the Harmonisation Administrator permission manage them in the ODM user interface. Every instance starts with two, Anthropic (`https://api.anthropic.com`) and OpenAI (`https://api.openai.com`).
 
@@ -96,16 +97,9 @@ See [Security notes](#security-notes) for which Pods can call the storage servic
 
 ### ClickHouse database `harmonisation`
 
-`applications` keeps Harmonise's data in the ClickHouse database `harmonisation` (`clickhouse.url`). It creates the database on the cluster and migrates it at startup with its own changelog. The database holds:
+`applications` keeps the history of every run in the ClickHouse database `harmonisation` (`clickhouse.url`): its status changes, everything the run Pod reported, and every request of the Curator, with who and when. Runs are kept for good, with no TTL. `applications` creates the database on the cluster and migrates it at startup with its own changelog.
 
-- the history of every run: its status changes, everything the run Pod reported, and every request of the Curator, with who and when. Runs are kept for good, with no TTL.
-- the LLM providers and their models, in `LlmProvider`.
-- each Curator's LLM credentials, in `UserLlmCredentials`, with the API key in plaintext (see [Security notes](#security-notes)).
-- the record of every API token of a run, never the token itself, in `RunToken`. Deleting a token adds its id to `RunTokenArchive` and leaves its record.
-
-A change to a provider or to credentials writes a new version of its row. A delete archives the entry in `LlmProviderArchive` or `UserLlmCredentialsArchive`.
-
-Include the database in your ClickHouse backups. The backups then hold every Curator's LLM key.
+Include the database in your ClickHouse backups.
 
 `applications` does not start without `clickhouse.url`, which the chart sets.
 
@@ -116,6 +110,18 @@ Runs, and the steps Curators ask for, are numbered by ClickHouse's `generateSeri
 `applications` connects to the database as ClickHouse's `default` user (`clickhouse.username`), as its main ClickHouse connection does. The user's password is the chart's `clickhouseDefaultPassword`, empty by default. The chart passes it to `clickhouse.password` in `applications.secretFiles`, which it renders into the Secret `<fullname>-applications-secret-files`, mounted as `/var/lib/genestack/properties/secret.yaml`. `applications` reads `secret.yaml` after `application.yaml`, so the Secret's password replaces one set in `applications.files`: set `clickhouseDefaultPassword` instead.
 
 The chart's own ClickHouse (`altinity.clickhouse.enabled`) gets the password's SHA-256 hash for its `default` user. An external ClickHouse needs the same password on its `default` user. With a wrong password, `applications` does not start.
+
+### MySQL database `genestack_applications`
+
+`applications` keeps Harmonise's other data in its own MySQL database, `genestack_applications`, and creates the tables at startup with the rest of its schema:
+
+- the LLM providers and their models, in `LlmProvider`.
+- each Curator's LLM credentials, in `UserLlmCredentials`, with the API key in plaintext (see [Security notes](#security-notes)).
+- the record of every API token of a run, never the token itself, in `HarmonisationRunToken`.
+
+A change to a provider or to credentials updates its row, and a delete removes it. When `applications` deletes a run's API tokens (see [Cleanup](#cleanup)), it deletes their records with them.
+
+Your MySQL backups hold every Curator's LLM key.
 
 ### Active deadline
 
@@ -217,7 +223,7 @@ These requests leave your network. Offer only providers your organisation accept
 
 ## Security notes
 
-- **LLM keys are stored in plaintext** in ClickHouse, in `harmonisation.UserLlmCredentials`. Anyone who can read the database or its backups can read every Curator's key. Deleting or replacing credentials writes a new version of the row, without the old key. Earlier versions keep that key until ClickHouse merges the rows, in the background, at a time it chooses. ODM never returns a key through its API or user interface.
+- **LLM keys are stored in plaintext** in MySQL, in `genestack_applications.UserLlmCredentials`. Anyone who can read the database or its backups can read every Curator's key. Deleting or replacing credentials removes the old key from the table at once, but MySQL's binary logs keep every key saved until they are purged, 14 days or more later with the chart's MySQL (`binlog_expire_logs_seconds`). ODM never returns a key through its API or user interface.
 - **Calls to run Pods are not authenticated or encrypted.** `applications` sends a run's token, which acts as its Curator in ODM, and the Curator's LLM key to the run Pod in plaintext, and the run Pod answers whatever reaches its port 9090. Only the chart's NetworkPolicy keeps other Pods out, where the cluster's network plugin enforces it. See [Run Pods' port 9090](#run-pods-port-9090).
 - **The storage service authenticates no caller.** A run Pod, and the code a model writes in it, can list and read every bucket the storage service's storages cover, read or delete ODM's own files by their ids, and upload new ones into the internal location, as any Pod that reaches the storage service's port 9090 can. With `networkPolicy.enabled: true`, the chart's ingress policy admits the Pods of the release namespace, run Pods included, and those of the `monitoring` and `clickhouse-operator` namespaces. With it `false`, the default, any Pod in the cluster can reach the port. Limit each storage's credentials to the buckets ODM needs (see [Storage for run Pods](#storage-for-run-pods)).
 
