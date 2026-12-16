@@ -175,7 +175,7 @@ A node group in fewer zones than the cluster needs a temporary directory Storage
 
 ### Restarts and replicas of `applications`
 
-`applications` keeps no run in memory: a run's state is its history in ClickHouse, and the run Pod keeps what it reported until `applications` reads it. So a restart of `applications`, such as a Helm upgrade, loses nothing and fails no run. A step in progress runs on meanwhile, and what the run reported reaches ODM once `applications` is back.
+`applications` keeps no run in memory: a run's state is its history in ClickHouse, and the run Pod keeps what it reported until `applications` reads it. So a restart of `applications`, such as a Helm upgrade, fails no run. A step in progress runs on meanwhile, and what the run reported reaches ODM once `applications` is back. Only an import into ODM that a Curator asks for just as the replica serving their request stops can be lost. Such a step, `upload-to-odm` or `export`, starts only from the Curator's request, which creates its token: if the run has not started it 30 seconds later, it is withdrawn, and the Curator asks for it again.
 
 For the same reason, Harmonise does not hold `applications` to one replica. Every replica checks the open runs every 2 seconds, and any replica serves any request about a run. A run Pod starts a step only if it follows the last step the Pod started, and none while it runs one, so two replicas cannot both start a step of the same run.
 
