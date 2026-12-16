@@ -115,7 +115,7 @@ The chart's own ClickHouse (`altinity.clickhouse.enabled`) gets the password's S
 
 `applications` keeps Harmonise's other data in its own MySQL database, `genestack_applications`, and creates the tables at startup with the rest of its schema:
 
-- the LLM providers and their models, in `LlmProvider`.
+- the LLM providers and their models, in `LlmProvider` and `LlmModel`.
 - each Curator's LLM credentials, in `UserLlmCredentials`, with the API key in plaintext (see [Security notes](#security-notes)).
 - the record of every API token of a run, never the token itself, in `HarmonisationRunToken`.
 
