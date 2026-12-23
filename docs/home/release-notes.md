@@ -5,6 +5,11 @@
 !!! tip ""
     Helm chart version 1.66.0
 
+### MySQL classic hashing Job removed
+
+The Helm chart no longer has the Job `<release>-mysql-uninstall-classic-hashing` and the value
+`mysql.uninstallClassicHashing`. Upgrade to 1.65 first, see [Version 1.65](#version-165).
+
 ### nginx removed from the Helm chart
 
 The Helm chart no longer deploys nginx in front of ODM. Its Ingress, named after the release, routes each path
@@ -409,8 +414,35 @@ internal storage.
 
 ## Version 1.65
 
+!!! danger
+
+    This version must be installed before proceeding with the next update.
+
 !!! tip ""
     Helm chart version 1.65.0
+
+### Removal of the legacy MySQL classic hashing component
+
+Versions up to 1.64 install the MySQL component `classic_hashing`, which adds the MD5 and SHA1 functions that MySQL
+dropped in 9.6. This release removes it with the Job `<release>-mysql-uninstall-classic-hashing`. The next release
+no longer has this Job, so an instance that skips 1.65 keeps the component. As a result, this ODM version cannot be
+skipped during upgrades.
+
+### Known issue: the first upgrade to 1.65 can fail on the classic hashing Job
+
+The Job `<release>-mysql-uninstall-classic-hashing` finishes in seconds, and Kubernetes deletes it 60 seconds later
+(`ttlSecondsAfterFinished: 60`).
+
+If you run `helm upgrade` with `--wait --wait-for-jobs` (or `wait_for_jobs = true` in the Terraform `helm_release`),
+Helm checks the Job only after all ODM pods are ready. The pods of the new version take longer than that to start,
+so the Job is already gone and the upgrade fails:
+
+```text
+Error: jobs.batch "<release>-mysql-uninstall-classic-hashing" not found
+```
+
+ODM itself is upgraded and running at this point. Run the same upgrade again: the pods are already ready, Helm finds
+the Job before it is deleted, and the release ends as `deployed`.
 
 ## Version 1.64
 
