@@ -17,7 +17,7 @@ This page covers what a deployment needs for Harmonise: its settings in the Helm
 | ClickHouse, database `harmonisation` | The history of every run, kept for good, with the ids of the files it stored. |
 | MySQL, database `genestack_applications` | The LLM providers and their models; each Curator's LLM credentials; and the record of every API token of a run, never the token itself. |
 
-The LLM providers and models Curators choose from are data in ODM, not chart values: users with the Harmonisation Administrator permission manage them in the ODM user interface. Every instance starts with two, Anthropic (`https://api.anthropic.com`) and OpenAI (`https://api.openai.com`).
+The LLM providers and models Curators choose from are data in ODM, not chart values: users with the LLM Providers Administrator permission manage them in the ODM user interface. Every instance starts with two, Anthropic (`https://api.anthropic.com`) and OpenAI (`https://api.openai.com`).
 
 ## Settings: `frontend.harmonisation`
 
@@ -217,7 +217,7 @@ Run Pods take connections only from `applications`, on port 9090 (see [Run Pods'
 
 ### Egress to the LLM providers
 
-Run Pods call the LLM provider of the run's Curator directly, from inside the cluster. By default that is `api.anthropic.com` or `api.openai.com`, on port 443. A provider a Harmonisation Administrator adds in ODM needs the same egress to its base URL: agree with them which providers to offer.
+Run Pods call the LLM provider of the run's Curator directly, from inside the cluster. By default that is `api.anthropic.com` or `api.openai.com`, on port 443. A provider an LLM Providers Administrator adds in ODM needs the same egress to its base URL: agree with them which providers to offer.
 
 These requests leave your network. Offer only providers your organisation accepts for the data your Curators work with.
 
