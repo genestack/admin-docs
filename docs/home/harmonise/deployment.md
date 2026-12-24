@@ -213,11 +213,11 @@ Run Pods connect to:
 | The storage service, `<fullname>-storage-headless`, port 9090 | The study files, and the files the run keeps in ODM's internal storage. The Service is headless: its name resolves to the storage service's Pods, which run Pods connect to directly. |
 | Each LLM provider's base URL, over HTTPS | The LLM calls, with the Curator's API key. |
 
-Run Pods take connections only from `applications`, on port 9090 (see [Run Pods' port 9090](#run-pods-port-9090)). The chart's other NetworkPolicies select Pods by `app.kubernetes.io/instance`, which run Pods do not carry, so the chart does not restrict their egress. If your cluster does (a default-deny NetworkPolicy, an egress firewall), allow traffic from Pods labelled `genestack.com/kind: harmonisation-run` to these destinations.
+Run Pods take connections only from `applications`, on port 9090 (see [Run Pods' port 9090](#run-pods-port-9090)). The chart's other NetworkPolicies select Pods by `app.kubernetes.io/instance`, which run Pods do not carry, so the chart does not restrict their egress. If your cluster does (a default-deny NetworkPolicy, an egress firewall), allow traffic from Pods labelled `genestack.com/kind: harmonisation-run` to these destinations, and from `applications` to the LLM providers.
 
 ### Egress to the LLM providers
 
-Run Pods call the LLM provider of the run's Curator directly, from inside the cluster. By default that is `api.openai.com`, on port 443. A provider an LLM Providers Administrator adds in ODM needs the same egress to its base URL: agree with them which providers to offer.
+Run Pods call the LLM provider of the run's Curator directly, from inside the cluster, and `applications` calls it to check each key a Curator saves. By default that is `api.openai.com`, on port 443. A provider an LLM Providers Administrator adds in ODM needs the same egress to its base URL: agree with them which providers to offer. Where `applications` cannot reach a provider, nobody can save a key for it, and so nobody can start a run with it.
 
 These requests leave your network. Offer only providers your organisation accepts for the data your Curators work with.
 
@@ -247,7 +247,7 @@ kubectl -n <namespace> logs harmonisation-run-<run id>
 - **A run is `FAILED` with `The run's Pod is gone`:** its Pod was deleted, or Kubernetes had not created it a minute after the run started.
 - **A run is `FAILED` with `Its Pod reported what run_control.proto does not allow: …`:** the run Pod broke the contract between the pipeline and `applications`. Check that `image.tag` is empty, or names the version of `applications` (see [Image](#image)).
 - **The Harmonise API answers 503:** `applications` cannot reach the Kubernetes API or ClickHouse, or, for a step or a finish, the run's Pod; check its log.
-- **A run's LLM check fails with `LLM_UNREACHABLE`:** the run Pod cannot reach the provider (see [Egress to the LLM providers](#egress-to-the-llm-providers)).
+- **A run's LLM check fails with `LLM_UNREACHABLE`, or saving LLM credentials with `No answer from …`:** the run Pod, or `applications` for a save, cannot reach the provider's base URL (see [Egress to the LLM providers](#egress-to-the-llm-providers)).
 - **An extraction cannot read its folder:** no storage of the storage service covers the bucket, its credentials lack `s3:ListBucket` or `s3:GetObject` on it, the folder is inside the storage service's internal location, or the run Pod cannot reach the storage service on port 9090 (see [Storage for run Pods](#storage-for-run-pods)).
 - **An extraction or a transformation fails with `Failed to store the input file <path> in ODM's storage: …` or `Failed to store the Package file <path> in ODM's storage: …`:** the run Pod could not upload that file into the internal location. The message ends with the storage service's status. The run's log says why, in a line `Upload of <name> failed: the storage service answered <status>: <details>`, and so does the storage service's log. Check that the run Pod reaches the storage service on port 9090, and that the credentials of the storage that covers the internal location's bucket allow `s3:PutObject` there: a refusal is `INTERNAL`, with `StatusCode: 403` in the log line (see [Storage for run Pods](#storage-for-run-pods) and [Problems with S3](../troubleshooting/aws-s3.md)).
 - **A step fails with `No space left`:** the run's temporary directory is full. Raise `pod.temporary-directory.size` (see [Temporary directory](#temporary-directory)).
