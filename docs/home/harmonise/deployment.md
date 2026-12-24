@@ -1,11 +1,11 @@
 # Harmonise deployment
 
-Harmonise lets Curators prepare the raw files of a study for ODM with the help of a large language model (LLM). Each Harmonise run is a Pod that the `applications` service starts through the Kubernetes API, in the release namespace, and steers by calling it over gRPC. The run Pod reads the study's files from S3 through ODM's storage service, keeps a copy of them and of the harmonised files in ODM's internal storage, imports the harmonised study through ODM's REST API with a token of the Curator who started it, and calls the LLM provider the Curator chose, with the Curator's own API key.
+Harmonise lets users prepare the raw files of a study for ODM with the help of a large language model (LLM). Each Harmonise run is a Pod that the `applications` service starts through the Kubernetes API, in the release namespace, and steers by calling it over gRPC. The run Pod reads the study's files from S3 through ODM's storage service, keeps a copy of them and of the harmonised files in ODM's internal storage, imports the harmonised study through ODM's REST API with a token of the user who started it, and calls the LLM provider the user chose, with the user's own API key.
 
 This page covers what a deployment needs for Harmonise: its settings in the Helm chart, the Kubernetes permissions, and the network access of the run Pods.
 
 !!! note
-    Harmonise is always on: there is no flag to enable it. Its settings have defaults in the chart. Set the StorageClass of the runs' temporary directory where the cluster's default does not fit (see [Temporary directory](#temporary-directory)). Curators name the bucket of each run, and the storage service needs a storage that covers it (see [Storage for run Pods](#storage-for-run-pods)).
+    Harmonise is always on: there is no flag to enable it. Its settings have defaults in the chart. Set the StorageClass of the runs' temporary directory where the cluster's default does not fit (see [Temporary directory](#temporary-directory)). Users name the bucket of each run, and the storage service needs a storage that covers it (see [Storage for run Pods](#storage-for-run-pods)).
 
 ## Components
 
@@ -15,9 +15,9 @@ This page covers what a deployment needs for Harmonise: its settings in the Helm
 | Run Pods | One per run, named `harmonisation-run-<run id>` and labelled `genestack.com/kind: harmonisation-run`, in the release namespace beside processors-controller's jobs. Image `genestack/harmonisation`. They mount no ServiceAccount token and drop every Linux capability. Each mounts a volume of its own over `/tmp`, its temporary directory, created and deleted with the Pod, and serves gRPC on port 9090 to `applications` alone. |
 | Storage service | Lists and reads the buckets the runs read, for the run Pods, which call its gRPC API on port 9090, and stores the files the runs keep in ODM's internal storage. |
 | ClickHouse, database `harmonisation` | The history of every run, kept for good, with the ids of the files it stored. |
-| MySQL, database `genestack_applications` | The LLM providers and their models; each Curator's LLM credentials; and the record of every API token of a run, never the token itself. |
+| MySQL, database `genestack_applications` | The LLM providers and their models; each user's LLM credentials; and the record of every API token of a run, never the token itself. |
 
-The LLM providers and models Curators choose from are data in ODM, not chart values: users with the LLM Providers Administrator permission manage them in the ODM user interface. Every instance starts with one, OpenAI (`https://api.openai.com`).
+The LLM providers and models users choose from are data in ODM, not chart values: users with the LLM Providers Administrator permission manage them in the ODM user interface. Every instance starts with one, OpenAI (`https://api.openai.com`).
 
 ## Settings: `frontend.harmonisation`
 
@@ -64,11 +64,11 @@ Helm merges these values with the chart's own, so set only the keys you change.
 
 The run Pods start `genestack/harmonisation`, from the same registry as the other ODM images, with the chart's pull secrets. Leave `image.tag` empty: `applications` then starts the image of its own version, which every ODM release publishes. If you mirror ODM's images into your own registry, mirror this one too.
 
-A run that cannot pull its image stays `PENDING`, and the Curator sees the reason, such as `ErrImagePull`.
+A run that cannot pull its image stays `PENDING`, and the user sees the reason, such as `ErrImagePull`.
 
 ### Run Pods' port 9090
 
-Each run Pod serves gRPC on port 9090, its container port `run-control`. `applications` calls it there, at the Pod's own address, from any of its replicas: to start the run's steps, and to read what the run reported. A step that imports into ODM carries a token of the Curator who started the run, which acts in ODM as that Curator, and a step that calls the LLM carries the Curator's LLM key. The calls are neither authenticated nor encrypted.
+Each run Pod serves gRPC on port 9090, its container port `run-control`. `applications` calls it there, at the Pod's own address, from any of its replicas: to start the run's steps, and to read what the run reported. A step that imports into ODM carries a token of the user who started the run, which acts in ODM as that user, and a step that calls the LLM carries the user's LLM key. The calls are neither authenticated nor encrypted.
 
 So the chart always renders a NetworkPolicy, `<fullname>-harmonisation-runs`, whatever `networkPolicy.enabled` says. It selects the run Pods by their label `genestack.com/kind: harmonisation-run`, and admits only the Pods of `applications`, on port 9090: a run Pod takes no other connection.
 
@@ -78,20 +78,20 @@ So the chart always renders a NetworkPolicy, `<fullname>-harmonisation-runs`, wh
 
 ### Storage for run Pods
 
-Runs read study files from S3, or from S3-compatible storage, through ODM's storage service. The Curator names the bucket and the folder when starting a run, and a later extraction can name another bucket. The chart sets no bucket for the runs. The run Pod lists the folder through the storage service, then has it register and read each file the run reads. Run Pods hold no storage credentials, and `applications` sends them none: the storage service reads every bucket with the credentials of its own storages, `genestack.storage.storages` in `storage.secretFiles`. Each run Pod gets the storage service's gRPC address in its `STORAGE_TARGET` environment variable: the address `applications` calls it on, `<fullname>-storage-headless:9090` with the chart's defaults.
+Runs read study files from S3, or from S3-compatible storage, through ODM's storage service. The user names the bucket and the folder when starting a run, and a later extraction can name another bucket. The chart sets no bucket for the runs. The run Pod lists the folder through the storage service, then has it register and read each file the run reads. Run Pods hold no storage credentials, and `applications` sends them none: the storage service reads every bucket with the credentials of its own storages, `genestack.storage.storages` in `storage.secretFiles`. Each run Pod gets the storage service's gRPC address in its `STORAGE_TARGET` environment variable: the address `applications` calls it on, `<fullname>-storage-headless:9090` with the chart's defaults.
 
 A run reads a bucket only if a storage under `genestack.storage.storages.s3` covers it: one named after the bucket, or `"[*]"` for every bucket without its own (see [Problems with S3](../troubleshooting/aws-s3.md)). Allow that storage's credentials to list the bucket (`s3:ListBucket`) and read its files (`s3:GetObject`). On a bucket encrypted with SSE-KMS under a customer-managed KMS key, they also need `kms:Decrypt` on that KMS key (see [Cross-account S3 access](../clouds/aws.md#cross-account-s3-access)).
 
 The storage service leaves the files of its internal location, `genestack.storage.internal.location`, out of every listing, and refuses to read a link inside it. So a run reads the internal location's bucket only outside the location's prefix, and nothing of a bucket that is the internal location as a whole, `s3://<bucket>`.
 
-Runs write no file to the buckets they read. A run Pod writes files only into ODM's internal storage, `genestack.storage.internal.location`, through the storage service, so that the Curator can download them once the Pod is gone:
+Runs write no file to the buckets they read. A run Pod writes files only into ODM's internal storage, `genestack.storage.internal.location`, through the storage service, so that the user can download them once the Pod is gone:
 
 - **Input files.** Before an extraction reads a folder, the run Pod uploads every file of it. It does so once per run and folder: another extraction of the folder in the same run names the same files, and a new run stores them again.
 - **Harmonised files.** Once a transformation has its result, with errors or not, the run Pod uploads every file of the package it wrote. Each transformation stores its own package. A transformation that fails before its result stores nothing; one that fails later lists the files it stored.
 
 Each upload is a new file of the storage service, at `<file id>/<file name>` under the internal location. `applications` keeps the files' ids in the run's history in ClickHouse. The Harmonise REST API returns none of these ids: it numbers each run's files 1, 2, 3, …, and serves each file by its number. ODM never deletes these files, also once the run is over: the internal location grows with every run, by the size of each folder a run reads and of each package it writes. Give it room for them.
 
-An export uploads the harmonised study's `study.tsv` and `samples.tsv` to ODM's multipart imports, as the Curator who started the run, and ODM keeps them in its internal storage, as it keeps every upload. So each export stores these two files a second time, beside the transformation's copies.
+An export uploads the harmonised study's `study.tsv` and `samples.tsv` to ODM's multipart imports, as the user who started the run, and ODM keeps them in its internal storage, as it keeps every upload. So each export stores these two files a second time, beside the transformation's copies.
 
 See [Security notes](#security-notes) for which Pods can call the storage service.
 
@@ -116,22 +116,22 @@ The chart's own ClickHouse (`altinity.clickhouse.enabled`) gets the password's S
 `applications` keeps Harmonise's other data in its own MySQL database, `genestack_applications`, and creates the tables at startup with the rest of its schema:
 
 - the LLM providers and their models, in `LlmProvider` and `LlmModel`.
-- each Curator's LLM credentials, in `UserLlmCredentials`, with the API key in plaintext (see [Security notes](#security-notes)).
+- each user's LLM credentials, in `UserLlmCredentials`, with the API key in plaintext (see [Security notes](#security-notes)).
 - the record of every API token of a run, never the token itself, in `HarmonisationRunToken`.
 
 A change to a provider updates its row. Providers are disabled, never deleted. When `applications` deletes a run's API tokens (see [Cleanup](#cleanup)), it deletes their records with them.
 
-Your MySQL backups hold every Curator's LLM key.
+Your MySQL backups hold every user's LLM key.
 
 ### Active deadline
 
-A run stays open until its Curator finishes it. `pod.active-deadline-seconds` (7 days by default, waiting time included) bounds it: Kubernetes stops a run Pod still running after that long, and the run is `FAILED`. It also ends a step that never does. Raise it if your Curators' runs need longer.
+A run stays open until its user finishes it or its import succeeds. `pod.active-deadline-seconds` (7 days by default, waiting time included) bounds it: Kubernetes stops a run Pod still running after that long, and the run is `FAILED`. It also ends a step that never does. Raise it if your users' runs need longer.
 
 ### Temporary directory
 
 Each run Pod gets a temporary directory for its intermediate results: a volume of its own, mounted over `/tmp`, which the pipeline finds in its `TEMPORARY_DIRECTORY` environment variable. It is a [generic ephemeral volume](https://kubernetes.io/docs/concepts/storage/ephemeral-volumes/#generic-ephemeral-volumes): Kubernetes creates its PersistentVolumeClaim, `harmonisation-run-<run id>-tmp`, with the run Pod's labels, those of `pod.metadata.labels` included, when the Pod is created, and deletes it with the Pod. So the files in it go with the Pod, and the claim needs no permission beyond the shared Role: Kubernetes creates it, not `applications`. The copies a run keeps in ODM's internal storage stay (see [Storage for run Pods](#storage-for-run-pods)).
 
-The volume holds `pod.temporary-directory.size`, 10Gi by default. A step that fills it fails, with an error that starts `No space left` and says how much the directory holds, and the run stays open for the Curator's next step. Raise the size if your Curators' runs need more.
+The volume holds `pod.temporary-directory.size`, 10Gi by default. A step that fills it fails, with an error that starts `No space left` and says how much the directory holds, and the run stays open for the user's next step. Raise the size if your users' runs need more.
 
 Set `pod.temporary-directory.storage-class` to a StorageClass, or check that the cluster's default one:
 
@@ -181,7 +181,7 @@ A node group in fewer zones than the cluster needs a temporary directory Storage
 
 ### Restarts and replicas of `applications`
 
-`applications` keeps no run in memory: the state of an open run is in its run Pod, which keeps everything it reported until the Pod is deleted, and the state of a run that is over is its history in ClickHouse. So a restart of `applications`, such as a Helm upgrade, fails no run. A step in progress runs on meanwhile, and what the run reported reaches ODM once `applications` is back. A step that a Curator asks for just as the replica serving their request stops is in the run only if the run Pod took it: if the run does not list it, the Curator asks for it again.
+`applications` keeps no run in memory: the state of an open run is in its run Pod, which keeps everything it reported until the Pod is deleted, and the state of a run that is over is its history in ClickHouse. So a restart of `applications`, such as a Helm upgrade, fails no run. A step in progress runs on meanwhile, and what the run reported reaches ODM once `applications` is back. A step that a user asks for just as the replica serving their request stops is in the run only if the run Pod took it: if the run does not list it, the user asks for it again.
 
 For the same reason, Harmonise does not hold `applications` to one replica. Every replica checks the open runs every 2 seconds, and any replica serves any request about a run. A run Pod takes an extraction, a transformation or an export only if it follows the last step the Pod took, and none while it runs a step, so two replicas cannot both start one of the same run.
 
@@ -209,22 +209,22 @@ Run Pods connect to:
 | Destination | Why |
 | --- | --- |
 | kube-dns, in `kube-system`, port 53 (UDP and TCP) | Name resolution for every destination below. |
-| `applications`, port 8080 (`odm.url`) | ODM's REST API, with the Curator's token. |
+| `applications`, port 8080 (`odm.url`) | ODM's REST API, with the user's token. |
 | The storage service, `<fullname>-storage-headless`, port 9090 | The study files, and the files the run keeps in ODM's internal storage. The Service is headless: its name resolves to the storage service's Pods, which run Pods connect to directly. |
-| Each LLM provider's base URL, over HTTPS | The LLM calls, with the Curator's API key. |
+| Each LLM provider's base URL, over HTTPS | The LLM calls, with the user's API key. |
 
 Run Pods take connections only from `applications`, on port 9090 (see [Run Pods' port 9090](#run-pods-port-9090)). The chart's other NetworkPolicies select Pods by `app.kubernetes.io/instance`, which run Pods do not carry, so the chart does not restrict their egress. If your cluster does (a default-deny NetworkPolicy, an egress firewall), allow traffic from Pods labelled `genestack.com/kind: harmonisation-run` to these destinations, and from `applications` to the LLM providers.
 
 ### Egress to the LLM providers
 
-Run Pods call the LLM provider of the run's Curator directly, from inside the cluster, and `applications` calls it to check a Curator's key when they save it and when they start a run, and to look a provider's models up when an LLM Providers Administrator adds it, gives it a new model or changes its API. By default that is `api.openai.com`, on port 443. A provider an LLM Providers Administrator adds in ODM needs the same egress to its base URL: agree with them which providers to offer. Where `applications` cannot reach a provider, nobody can add it, save a key for it or start a run with it.
+Run Pods call the LLM provider of the run's user directly, from inside the cluster, and `applications` calls it to check a user's key when they save it and when they start a run, and to look a provider's models up when an LLM Providers Administrator adds it, gives it a new model or changes its API. By default that is `api.openai.com`, on port 443. A provider an LLM Providers Administrator adds in ODM needs the same egress to its base URL: agree with them which providers to offer. Where `applications` cannot reach a provider, nobody can add it, save a key for it or start a run with it.
 
-These requests leave your network. Offer only providers your organisation accepts for the data your Curators work with.
+These requests leave your network. Offer only providers your organisation accepts for the data your users work with.
 
 ## Security notes
 
-- **LLM keys are stored in plaintext** in MySQL, in `genestack_applications.UserLlmCredentials`. Anyone who can read the database or its backups can read every Curator's key. Deleting or replacing credentials removes the old key from the table at once, but MySQL's binary logs keep every key saved until they are purged, 14 days or more later with the chart's MySQL (`binlog_expire_logs_seconds`). ODM never returns a key through its API or user interface. The key an LLM Providers Administrator enters to add or change a provider is not stored.
-- **Calls to run Pods are not authenticated or encrypted.** `applications` sends a run's token, which acts as its Curator in ODM, and the Curator's LLM key to the run Pod in plaintext, and the run Pod answers whatever reaches its port 9090. Only the chart's NetworkPolicy keeps other Pods out, where the cluster's network plugin enforces it. See [Run Pods' port 9090](#run-pods-port-9090).
+- **LLM keys are stored in plaintext** in MySQL, in `genestack_applications.UserLlmCredentials`. Anyone who can read the database or its backups can read every user's key. Deleting or replacing credentials removes the old key from the table at once, but MySQL's binary logs keep every key saved until they are purged, 14 days or more later with the chart's MySQL (`binlog_expire_logs_seconds`). ODM never returns a key through its API or user interface. The key an LLM Providers Administrator enters to add or change a provider is not stored.
+- **Calls to run Pods are not authenticated or encrypted.** `applications` sends a run's token, which acts as its user in ODM, and the user's LLM key to the run Pod in plaintext, and the run Pod answers whatever reaches its port 9090. Only the chart's NetworkPolicy keeps other Pods out, where the cluster's network plugin enforces it. See [Run Pods' port 9090](#run-pods-port-9090).
 - **The storage service authenticates no caller.** A run Pod can list and read every bucket the storage service's storages cover, read or delete ODM's own files by their ids, and upload new ones into the internal location, as any Pod that reaches the storage service's port 9090 can. With `networkPolicy.enabled: true`, the chart's ingress policy admits the Pods of the release namespace, run Pods included, and those of the `monitoring` and `clickhouse-operator` namespaces. With it `false`, the default, any Pod in the cluster can reach the port. Limit each storage's credentials to the buckets ODM needs (see [Storage for run Pods](#storage-for-run-pods)).
 
 ## Troubleshooting
