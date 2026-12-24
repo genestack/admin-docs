@@ -119,7 +119,7 @@ The chart's own ClickHouse (`altinity.clickhouse.enabled`) gets the password's S
 - each Curator's LLM credentials, in `UserLlmCredentials`, with the API key in plaintext (see [Security notes](#security-notes)).
 - the record of every API token of a run, never the token itself, in `HarmonisationRunToken`.
 
-A change to a provider updates its row, and a delete removes it. When `applications` deletes a run's API tokens (see [Cleanup](#cleanup)), it deletes their records with them.
+A change to a provider updates its row. Providers are disabled, never deleted. When `applications` deletes a run's API tokens (see [Cleanup](#cleanup)), it deletes their records with them.
 
 Your MySQL backups hold every Curator's LLM key.
 
