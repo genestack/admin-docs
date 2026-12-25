@@ -5,7 +5,7 @@ Harmonise lets users prepare the raw files of a study for ODM with the help of a
 This page covers what a deployment needs for Harmonise: its settings in the Helm chart, the Kubernetes permissions, and the network access of the run Pods.
 
 !!! note
-    Harmonise is always on: there is no flag to enable it. Its settings have defaults in the chart. Set the StorageClass of the runs' temporary directory where the cluster's default does not fit (see [Temporary directory](#temporary-directory)). Users name the bucket of each run, and the storage service needs a storage that covers it (see [Storage for run Pods](#storage-for-run-pods)).
+    Harmonise is always on: there is no flag to enable it. Its settings have defaults, in the chart or in `applications` itself. Set the StorageClass of the runs' temporary directory where the cluster's default does not fit (see [Temporary directory](#temporary-directory)). Users name the bucket of each run, and the storage service needs a storage that covers it (see [Storage for run Pods](#storage-for-run-pods)).
 
 ## Components
 
