@@ -412,6 +412,35 @@ internal file's name. Search finds external files by link, as in 1.65. It indexe
 string, in a field and facet of its own under the same key, so a search no longer matches the link of a file in ODM's
 internal storage.
 
+### Link-service removed
+
+The Helm chart no longer deploys `link-service`. Core keeps the links between gene-transcript mapping xrefsets and
+expression groups now. At the upgrade, core copies these links from the MySQL database `genestack_link`, then drops the
+database. ODM used no other links of `genestack_link`, so core does not copy them.
+
+The chart ignores a `linkService` section in your values. Remove it.
+
+By default, core finds `genestack_link` on the server of its main database, with the same credentials. If
+`genestack_link` is on another server, or has other credentials, set them for core. If core cannot read the links, it
+does not start.
+
+```yaml
+core:
+  files:
+    "/var/lib/genestack/properties/application.yaml":
+      backend:
+        mysql:
+          link:
+            url: "jdbc:mysql://<EXTERNAL_MYSQL_HOST>/genestack_link?sslMode=disable&allowPublicKeyRetrieval=true&permitMysqlScheme"
+            username: "<EXTERNAL_MYSQL_USER>"
+            password: "<EXTERNAL_MYSQL_PASSWORD>"
+```
+
+To drop the database, the user needs the `DROP` privilege on it. Without it, core logs a warning and starts. Then drop
+`genestack_link` yourself. The next release removes the `backend.mysql.link` settings.
+
+Dashboards, alerts and log queries that select `link-service` no longer find anything.
+
 ## Version 1.65
 
 !!! danger
