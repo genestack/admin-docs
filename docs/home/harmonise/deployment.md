@@ -55,7 +55,7 @@ Helm merges these values with the chart's own, so set only the keys you change.
 | `pod.affinity` | empty | The run Pods' `affinity`, field names in camelCase as in a Pod's spec. |
 | `pod.metadata.labels` | empty | Labels each run Pod and its temporary directory's claim get besides their own. |
 | `pod.metadata.annotations` | empty | Annotations each run Pod gets besides its own. |
-| `odm.url` | `http://<fullname>-applications:<applications.service.http.port>` | ODM's REST API, as run Pods call it. |
+| `odm.url` | `http://<fullname>-applications:<applications.service.http.port>` | ODM's REST API, as run Pods call it: the `applications` Service itself, as an export also calls `/internal`, which the Ingress does not publish. |
 
 `<fullname>` is the chart's full name: `fullnameOverride` if set, otherwise the release name if it contains `odm`, otherwise `<release>-odm`.
 
@@ -92,7 +92,7 @@ Runs write no file to the buckets they read. A run Pod writes files only into OD
 
 Each upload is a new file of the storage service, at `<file id>/<file name>` under the internal location. `applications` keeps the files' ids in the run's history in ClickHouse. The Harmonise REST API returns none of these ids: it numbers each run's files 1, 2, 3, …, and serves each file by its number. ODM never deletes these files, also once the run is over: the internal location grows with every run, by the size of each folder a run reads and of each package and review payload it writes. Give it room for them.
 
-An export uploads the harmonised study's `study.tsv` and `samples.tsv` to ODM's multipart imports, as the user who started the run, and ODM keeps them in its internal storage, as it keeps every upload. So each export stores these two files a second time, beside the transformation's copies.
+An export makes no second copy of the harmonised study's `study.tsv` and `samples.tsv`: ODM imports the transformation's stored copies, as the user who started the run. The study and its samples name them by file ids of their own, so deleting the study deletes only those ids, and the run's files stay.
 
 See [Security notes](#security-notes) for which Pods can call the storage service.
 
@@ -210,7 +210,7 @@ Run Pods connect to:
 | Destination | Why |
 | --- | --- |
 | kube-dns, in `kube-system`, port 53 (UDP and TCP) | Name resolution for every destination below. |
-| `applications`, port 8080 (`odm.url`) | ODM's REST API, with the user's token. |
+| `applications`, port 8080 (`odm.url`) | ODM's REST API, and the endpoints under `/internal` that import the run's stored files, with the user's token. |
 | The storage service, `<fullname>-storage-headless`, port 9090 | The study files, and the files the run keeps in ODM's internal storage. The Service is headless: its name resolves to the storage service's Pods, which run Pods connect to directly. |
 | Each LLM provider's base URL, over HTTPS | The LLM calls, with the user's API key. |
 
