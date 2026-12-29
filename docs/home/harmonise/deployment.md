@@ -210,7 +210,7 @@ Run Pods connect to:
 | Destination | Why |
 | --- | --- |
 | kube-dns, in `kube-system`, port 53 (UDP and TCP) | Name resolution for every destination below. |
-| `applications`, port 8080 (`odm.url`) | ODM's REST API, and the endpoints under `/internal` that import the run's stored files, with the user's token. |
+| `applications`, port 8080 (`odm.url`) | ODM's REST API, and the endpoints under `/internal` that import files from ODM's internal storage, with the user's token. |
 | The storage service, `<fullname>-storage-headless`, port 9090 | The study files, and the files the run keeps in ODM's internal storage. The Service is headless: its name resolves to the storage service's Pods, which run Pods connect to directly. |
 | Each LLM provider's base URL, over HTTPS | The LLM calls, with the user's API key. |
 
