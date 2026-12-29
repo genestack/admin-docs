@@ -22,6 +22,29 @@ You can use [sanity check](../troubleshooting/sanity-check.md) just to doubleche
 
 Set ODM to read-only mode to prevent any write operations during the rebalancing process. This does not affect schema migrations.
 
+On ODM 1.66 and later, call `core` directly. Forward a local port to the `core` Service, and leave the command running:
+
+```shell
+kubectl port-forward --namespace <namespace> svc/<release-name>-core 18080:8080
+```
+
+In another shell, set the flag, then check it:
+
+```shell
+curl -f -X POST "http://localhost:18080/clickhouse-flags?read-only=true"
+curl -f "http://localhost:18080/clickhouse-flags"
+```
+
+The second call answers in the typed JSON of `core`. With the flag off, it answers:
+
+```json
+["java.util.Map",{"type":"java.util.ImmutableCollections$MapN","entries":[{"key":"affected-threads","value":["java.util.List",[]]},{"key":"read-only","value":false}]}]
+```
+
+Go on only when the answer contains `{"key":"read-only","value":true}`. The two entries can come in either order. The `value` of `affected-threads` lists the threads of `core` that wait for writes to resume, `["java.util.List",[]]` when none wait. `core` asks for no token on `/clickhouse-flags`: whoever reaches its port 8080 can set the flag. `core` keeps the flag in MySQL, so it stays set through the redeploy in step 2.
+
+On ODM 1.65 and earlier, use `clickhouse-helper`:
+
 ```shell
 export ODM_CORE_URL=http://<ODM_CORE_HOST>:<ODM_CORE_PORT>
 docker run \
@@ -29,6 +52,9 @@ docker run \
   091468197733.dkr.ecr.us-east-1.amazonaws.com/genestack/clickhouse-helper \
   odm readonly --set-value=true
 ```
+
+!!! warning
+    `clickhouse-helper odm readonly` works only on ODM 1.65 and earlier. It calls `/backend/endpoint/clickhouse-flags`, the path of `core` before 1.66, and exits with `0` whatever `core` answers. On 1.66 and later `core` answers `404` there, the flag stays off, and the rebalancing runs with writes on.
 
 ### 2. Redeploy Services with the New ClickHouse Database
 
@@ -81,6 +107,21 @@ Follow these steps:
 ### 4. Disable ClickHouse Read-Only Mode in ODM
 
 Once the data cloning is complete, re-enable write operations in ODM.
+
+On ODM 1.66 and later, the redeploy in step 2 ended the port-forward of step 1. Start it again, then clear the flag and check it:
+
+```shell
+kubectl port-forward --namespace <namespace> svc/<release-name>-core 18080:8080
+```
+
+```shell
+curl -f -X POST "http://localhost:18080/clickhouse-flags?read-only=false"
+curl -f "http://localhost:18080/clickhouse-flags"
+```
+
+The answer of the second call must contain `{"key":"read-only","value":false}`.
+
+On ODM 1.65 and earlier, use `clickhouse-helper`:
 
 ```shell
 export ODM_CORE_URL=http://<ODM_CORE_HOST>:<ODM_CORE_PORT>
